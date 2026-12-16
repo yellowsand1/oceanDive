@@ -58,6 +58,7 @@ describe('config', () => {
         bootstrap: true,
         allowDrive: false,
         confirmations: true,
+        excludeBundleIds: [],
       },
       check: { ...DEFAULT_CHECK_CONFIG },
     })
@@ -84,6 +85,7 @@ describe('config', () => {
         bootstrap: true,
         allowDrive: false,
         confirmations: true,
+        excludeBundleIds: [],
       },
       check: { confirmations: false, threshold: 0.8, levels: 5, platform: 'windows', fastPath: true, timeoutMs: 2500 },
     })
@@ -97,11 +99,13 @@ describe('config', () => {
       runtime: {
         backend: 'external', python: '/opt/python3.11', dir: '/tmp/ocean-runtime', bootstrap: false,
         allowDrive: true, confirmations: false, provider: 'openrouter:google/gemini-3.1-flash-lite', decider: 'local',
+        display: 1, excludeBundleIds: ['com.example.Bank'], fps: 2.5, maxEdge: 1600, jpegQuality: 80,
       },
     })
     expect(resolved.runtime).toEqual({
       backend: 'external', python: '/opt/python3.11', dir: '/tmp/ocean-runtime', bootstrap: false,
       allowDrive: true, confirmations: false, provider: 'openrouter:google/gemini-3.1-flash-lite', decider: 'local',
+      display: 1, excludeBundleIds: ['com.example.Bank'], fps: 2.5, maxEdge: 1600, jpegQuality: 80,
     })
     expect(resolveConfig({ runtime: { allowDrive: true } }).runtime).toMatchObject({ backend: 'bundled', allowDrive: true })
     expect(resolveConfig({ socketPath: '/tmp/x.sock', runtime: { backend: 'bundled', dir: '/tmp/rt' } }).runtime)
@@ -134,6 +138,18 @@ describe('config', () => {
       [{ runtime: { confirmations: 'no' } }, /runtime\.confirmations/],
       [{ runtime: { provider: '' } }, /runtime\.provider/],
       [{ runtime: { decider: 5 } }, /runtime\.decider/],
+      [{ runtime: { display: -1 } }, /runtime\.display/],
+      [{ runtime: { display: 1.5 } }, /runtime\.display/],
+      [{ runtime: { excludeBundleIds: 'com.example.App' } }, /runtime\.excludeBundleIds/],
+      [{ runtime: { excludeBundleIds: [''] } }, /runtime\.excludeBundleIds/],
+      [{ runtime: { fps: 0.01 } }, /runtime\.fps/],
+      [{ runtime: { fps: 60 } }, /runtime\.fps/],
+      [{ runtime: { fps: NaN } }, /runtime\.fps/],
+      [{ runtime: { maxEdge: 100 } }, /runtime\.maxEdge/],
+      [{ runtime: { maxEdge: 5000 } }, /runtime\.maxEdge/],
+      [{ runtime: { jpegQuality: 0 } }, /runtime\.jpegQuality/],
+      [{ runtime: { jpegQuality: 101 } }, /runtime\.jpegQuality/],
+      [{ runtime: { jpegQuality: 80.5 } }, /runtime\.jpegQuality/],
     ]
     for (const [config, pattern] of cases) {
       expect(() => resolveConfig(config as never), JSON.stringify(config)).toThrow(RangeError)

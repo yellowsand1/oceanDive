@@ -107,17 +107,22 @@ client. Never try to work around a mode refusal.
   Sending messages or email, deleting, purchases and payments, and credentials
   ask first (unless the user turned confirmations off); destructive shell commands,
   quitting or closing apps and similar rules can be denied outright.
-- The bundled runtime has no interactive confirmation prompt: with
-  \`runtime.confirmations\` true (the default) a line the gate would ask about is denied
-  with "(not confirmed)"; with confirmations off, Freefall's confirmations-off rules
-  apply (quit/close shortcuts still ask and are denied).
+- For an interactive tool call, confirm-required lines are sent to dsh's user
+  approval flow (with \`runtime.confirmations\` true, the default). Only an explicit
+  allow-once lets the line run; without an approval channel, an active agent turn or
+  a grant, the line is denied with "(not confirmed)". With confirmations off,
+  Freefall's confirmations-off rules apply (quit/close shortcuts still ask, and can
+  be approved or denied). Confirmations raised by a background \`run_task\` after the
+  tool call returned have no active approval context and fail closed.
 - If a line is denied or not confirmed, do not rephrase it to get around the gate.
   Report what happened and ask the user.
 - Never ask the user for a password, verification code or payment details in an
   overlay, a \`say\` line or a \`oceandive_decide\` question; Freefall never collects
   credentials on screen. Password and secure fields are never read.
-- Esc twice is Freefall's kill switch; the user's own input always wins in
-  drive and dry-run modes.
+- Esc twice is Freefall's kill switch in the bundled runtime (when the OS input
+  monitor is available); it stops the current run before the next input. The user's
+  own mouse or keyboard input interrupts the current run in drive mode. A real drive
+  runtime refuses to start without the input monitor.
 - \`oceandive_act\` and \`oceandive_point\` can stop mid-batch: if a result mentions a
   denial or interruption, observe again before continuing.
 

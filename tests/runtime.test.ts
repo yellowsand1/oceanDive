@@ -54,6 +54,26 @@ const respond = (req) => {
   log('op ' + req.op)
   return reply
 }
+const confirmEndpoint = process.env.OCEANDIVE_RUNTIME_CONFIRM_ENDPOINT
+const handle = (req, socket) => {
+  if (req.op === 'act' && process.env.OCEANDIVE_FAKE_PY_ASK_CONFIRM && confirmEndpoint) {
+    const line = req.lines[0]
+    const pending = net.createConnection(confirmEndpoint)
+    let reply = ''
+    pending.setEncoding('utf8')
+    pending.on('connect', () => pending.write(JSON.stringify({ line, reason: 'fake risk', risk: 0.9 }) + '\\n'))
+    pending.on('data', (chunk) => { reply += chunk })
+    pending.on('end', () => {
+      let approved = false
+      try { approved = JSON.parse(reply).approved === true } catch {}
+      log('confirm ' + line + ' ' + String(approved))
+      socket.end(JSON.stringify({ value: req.lines.map((l) => l + (approved ? ' (approved)' : ' (denied)')) }) + '\\n')
+    })
+    pending.on('error', () => { socket.end(JSON.stringify({ error: 'confirm bridge failed' }) + '\\n') })
+    return
+  }
+  socket.end(JSON.stringify(respond(req)) + '\\n')
+}
 if (process.env.OCEANDIVE_FAKE_PY_NO_LISTEN) {
   log('nolisten')
   setInterval(() => {}, 1000)
@@ -70,7 +90,7 @@ if (process.env.OCEANDIVE_FAKE_PY_NO_LISTEN) {
       const req = JSON.parse(buf.slice(0, nl))
       if (req.token !== token) { socket.end(JSON.stringify({ error: 'unauthorized' }) + '\\n'); return }
       delete req.token
-      socket.end(JSON.stringify(respond(req)) + '\\n')
+      handle(req, socket)
     })
   })
   server.listen(0, '127.0.0.1', () => {
@@ -94,7 +114,7 @@ if (process.env.OCEANDIVE_FAKE_PY_NO_LISTEN) {
       const nl = buf.indexOf('\\n')
       if (nl < 0) return
       const req = JSON.parse(buf.slice(0, nl))
-      socket.end(JSON.stringify(respond(req)) + '\\n')
+      handle(req, socket)
     })
   })
   server.listen(socketPath, () => log('listening'))
@@ -229,6 +249,11 @@ describe('BundledRuntime', () => {
       confirmations: false,
       provider: 'openrouter:google/gemini-3.1-flash-lite',
       decider: 'local',
+      display: 2,
+      excludeBundleIds: ['com.example.Bank', 'com.example.Vault'],
+      fps: 2.5,
+      maxEdge: 1600,
+      jpegQuality: 80,
       env: runtimeEnv(work),
     })
     await runtime.ensureStarted()
@@ -237,6 +262,11 @@ describe('BundledRuntime', () => {
     expect(startup).toContain('--confirmations off')
     expect(startup).toContain('--provider openrouter:google/gemini-3.1-flash-lite')
     expect(startup).toContain('--decider local')
+    expect(startup).toContain('--display 2')
+    expect(startup).toContain('--exclude-bundle-id com.example.Bank --exclude-bundle-id com.example.Vault')
+    expect(startup).toContain('--fps 2.5')
+    expect(startup).toContain('--max-edge 1600')
+    expect(startup).toContain('--jpeg-quality 80')
     await runtime.stop()
   })
 })
@@ -429,5 +459,54 @@ describe('OceanDiveService with the bundled runtime', () => {
     expect(error).toBeInstanceOf(OceanDiveRuntimeError)
     expect(error).toMatchObject({ code: 'OCEANDIVE_RUNTIME' })
     expect((error as Error).message).toMatch(/bundled runtime|spawn/)
+  })
+
+  it('routes gate confirmations through dsh approval and fails closed without a grant', async () => {
+    const work = tempDir()
+    const ctx = new Context()
+    ctx.provide('tools', { register() { return () => {} } } as unknown as ToolsService)
+    ctx.provide('skills', { register() { return () => {} } } as unknown as SkillRegistry)
+    const approvalRequests: Record<string, unknown>[] = []
+    let outcome = 'allowed-once'
+    ctx.provide('approval', {
+      request: async (request: Record<string, unknown>) => {
+        approvalRequests.push(request)
+        if (outcome === 'throw') throw new Error('no open turn')
+        return outcome
+      },
+    } as never)
+    const saved = { ...process.env }
+    Object.assign(process.env, runtimeEnv(work, { OCEANDIVE_FAKE_PY_ASK_CONFIRM: '1' }))
+    cleanups.push(() => { process.env = saved })
+    const config: OceanDiveConfig = {
+      runtime: { dir: join(work, 'runtime'), python: fakePython(), bootstrap: false, allowDrive: true, confirmations: true },
+    }
+    const fiber = await ctx.plugin(OceanDiveService, config)
+    cleanups.push(async () => { await fiber.dispose(); await new Promise((r) => setTimeout(r, 100)) })
+    const service = ctx.get('oceandive') as OceanDiveService
+    const signal = new AbortController().signal
+    const approval = { agent: { id: 'agent-1' }, callId: 'call-1', name: 'oceandive_act', signal }
+
+    expect(await service.act(['type "send Bob the report"'], signal, approval))
+      .toEqual(['type "send Bob the report" (approved)'])
+    expect(approvalRequests).toHaveLength(1)
+    expect(approvalRequests[0]).toMatchObject({ agent: { id: 'agent-1' }, callId: 'call-1', toolName: 'oceandive_act', signal })
+    expect(String(approvalRequests[0]!.reason)).toContain('Freefall asks confirmation: type "send Bob the report"')
+    expect(String(approvalRequests[0]!.reason)).toContain('fake risk')
+
+    outcome = 'rejected'
+    expect(await service.act(['type "send Bob the report"'], signal, approval))
+      .toEqual(['type "send Bob the report" (denied)'])
+    outcome = 'unavailable'
+    expect(await service.act(['type "send Bob the report"'], signal, approval))
+      .toEqual(['type "send Bob the report" (denied)'])
+    outcome = 'throw'
+    expect(await service.act(['type "send Bob the report"'], signal, approval))
+      .toEqual(['type "send Bob the report" (denied)'])
+
+    // No active tool/agent context: the bridge fails closed.
+    outcome = 'allowed-once'
+    expect(await service.act(['type "send Bob the report"']))
+      .toEqual(['type "send Bob the report" (denied)'])
   })
 })

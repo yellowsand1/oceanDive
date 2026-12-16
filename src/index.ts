@@ -35,6 +35,9 @@ export type { CallOptions, OceanDiveClientOptions, RunTaskArgs } from './bridge.
 export { BundledRuntime, bundledEndpointPath } from './runtime.ts'
 export type { BundledRuntimeOptions } from './runtime.ts'
 
+export { ConfirmationBridge, bundledConfirmEndpointPath } from './confirm.ts'
+export type { ConfirmationBridgeOptions, ConfirmationRequest, ToolApprovalContext } from './confirm.ts'
+
 export { jpegSize } from './jpeg.ts'
 export type { JpegSize } from './jpeg.ts'
 

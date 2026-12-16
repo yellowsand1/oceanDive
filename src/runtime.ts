@@ -84,6 +84,16 @@ export interface BundledRuntimeOptions {
   provider?: string
   /** Optional decision backend override (e.g. local, openai:gpt-6-luna). */
   decider?: string
+  /** Capture display (0 = under the cursor, or 1-based display index). */
+  display?: number
+  /** Bundle identifiers excluded from capture. */
+  excludeBundleIds?: string[]
+  /** Capture frame rate. */
+  fps?: number
+  /** Longest captured frame edge in pixels. */
+  maxEdge?: number
+  /** JPEG quality of captured frames. */
+  jpegQuality?: number
   /** Platform override for tests; defaults to process.platform. */
   platform?: NodeJS.Platform
   /** How long to wait for the control endpoint after spawning; defaults to 30 seconds. */
@@ -283,6 +293,11 @@ export class BundledRuntime {
     if (this.options.allowDrive) args.push('--allow-drive')
     if (this.options.provider !== undefined) args.push('--provider', this.options.provider)
     if (this.options.decider !== undefined) args.push('--decider', this.options.decider)
+    if (this.options.display !== undefined) args.push('--display', String(this.options.display))
+    for (const bundleId of this.options.excludeBundleIds ?? []) args.push('--exclude-bundle-id', bundleId)
+    if (this.options.fps !== undefined) args.push('--fps', String(this.options.fps))
+    if (this.options.maxEdge !== undefined) args.push('--max-edge', String(this.options.maxEdge))
+    if (this.options.jpegQuality !== undefined) args.push('--jpeg-quality', String(this.options.jpegQuality))
 
     this.writeLog(`# ${new Date().toISOString()} starting ${python} ${args.join(' ')}\n`)
     const child = (this.options.spawnImpl ?? spawn)(python, args, {

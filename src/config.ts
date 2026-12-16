@@ -42,12 +42,22 @@ export interface OceanDiveRuntimeConfig {
   bootstrap?: boolean
   /** Allow Freefall's `drive` mode (real pointer and keyboard input). Defaults to false. */
   allowDrive?: boolean
-  /** Ask-before-acting policy: true denies confirm-required lines (no interactive prompt); false applies Freefall's confirmations-off rules. Defaults to true. */
+  /** Ask-before-acting policy: true routes confirm-required lines through dsh approval (fail-closed without an approval channel); false applies Freefall's confirmations-off rules. Defaults to true. */
   confirmations?: boolean
   /** Optional planner provider override for `run_task`, e.g. `openrouter:google/gemini-3.1-flash-lite`. */
   provider?: string
   /** Optional decision backend override for `decide` and the safety gate, e.g. `local` or `openai:gpt-6-luna`. */
   decider?: string
+  /** Bundle capture: 0 = display under the cursor, or a 1-based CGDirectDisplayID; defaults to 0. Bundled runtime only. */
+  display?: number
+  /** Bundle identifiers excluded from screen capture. Bundled runtime only. */
+  excludeBundleIds?: string[]
+  /** Capture frame rate (0.1..30 frames per second); defaults to Freefall's 4. Bundled runtime only. */
+  fps?: number
+  /** Longest edge in pixels of a captured frame (320..4096); defaults to Freefall's 1280. Bundled runtime only. */
+  maxEdge?: number
+  /** JPEG quality of captured frames (1..100); defaults to Freefall's 70. Bundled runtime only. */
+  jpegQuality?: number
 }
 
 /** User-facing configuration of the oceanDive plugin. */
@@ -86,6 +96,11 @@ export interface ResolvedOceanDiveRuntimeConfig {
   confirmations: boolean
   provider?: string
   decider?: string
+  display?: number
+  excludeBundleIds: string[]
+  fps?: number
+  maxEdge?: number
+  jpegQuality?: number
 }
 
 /** Fully defaulted plugin configuration. */
@@ -137,9 +152,19 @@ export const Config: Schema<OceanDiveConfig> = z.object({
     allowDrive: z.boolean().default(false)
       .description('Allow drive mode (real pointer and keyboard input).'),
     confirmations: z.boolean().default(true)
-      .description('true denies confirm-required lines; false applies Freefall confirmations-off rules.'),
+      .description('true asks dsh approval for confirm-required lines (denying when no approval channel is active); false applies Freefall confirmations-off rules.'),
     provider: z.string().description('Optional planner provider override for run_task.'),
     decider: z.string().description('Optional decision backend override for decide and the safety gate.'),
+    display: z.number().step(1).min(0).max(64)
+      .description('Capture display: 0 = under the cursor, or a 1-based display index. Bundled runtime only.'),
+    excludeBundleIds: z.array(z.string())
+      .description('Bundle identifiers excluded from screen capture. Bundled runtime only.'),
+    fps: z.number().min(0.1).max(30)
+      .description('Capture frame rate. Bundled runtime only.'),
+    maxEdge: z.number().step(1).min(320).max(4096)
+      .description('Longest edge of a captured frame in pixels. Bundled runtime only.'),
+    jpegQuality: z.number().step(1).min(1).max(100)
+      .description('JPEG quality of captured frames. Bundled runtime only.'),
   }).description('Vendored Freefall runtime (online tools).'),
   check: z.object({
     confirmations: z.boolean().default(DEFAULT_CHECK_CONFIG.confirmations)
@@ -224,6 +249,21 @@ export function resolveConfig(config: OceanDiveConfig = {}): ResolvedOceanDiveCo
       throw new RangeError(`oceanDive config "runtime.${key}" must be a non-empty string when set`)
     }
   }
+  const runtimeDisplay = rawRuntime.display === undefined
+    ? undefined
+    : integerInRange(rawRuntime.display, 0, 64, 'runtime.display')
+  const runtimeFps = rawRuntime.fps === undefined ? undefined : finiteInRange(rawRuntime.fps, 0.1, 30, 'runtime.fps')
+  const runtimeMaxEdge = rawRuntime.maxEdge === undefined
+    ? undefined
+    : integerInRange(rawRuntime.maxEdge, 320, 4096, 'runtime.maxEdge')
+  const runtimeJpegQuality = rawRuntime.jpegQuality === undefined
+    ? undefined
+    : integerInRange(rawRuntime.jpegQuality, 1, 100, 'runtime.jpegQuality')
+  const runtimeExcludeBundleIds = rawRuntime.excludeBundleIds ?? []
+  if (!Array.isArray(runtimeExcludeBundleIds)
+    || !runtimeExcludeBundleIds.every((item) => typeof item === 'string' && item.trim() !== '')) {
+    throw new RangeError('oceanDive config "runtime.excludeBundleIds" must be an array of non-empty strings')
+  }
   return {
     port,
     ...(socketPath === undefined ? {} : { socketPath }),
@@ -238,6 +278,11 @@ export function resolveConfig(config: OceanDiveConfig = {}): ResolvedOceanDiveCo
       confirmations: runtimeConfirmations,
       ...(rawRuntime.provider === undefined ? {} : { provider: rawRuntime.provider }),
       ...(rawRuntime.decider === undefined ? {} : { decider: rawRuntime.decider }),
+      ...(runtimeDisplay === undefined ? {} : { display: runtimeDisplay }),
+      excludeBundleIds: [...runtimeExcludeBundleIds],
+      ...(runtimeFps === undefined ? {} : { fps: runtimeFps }),
+      ...(runtimeMaxEdge === undefined ? {} : { maxEdge: runtimeMaxEdge }),
+      ...(runtimeJpegQuality === undefined ? {} : { jpegQuality: runtimeJpegQuality }),
     },
     check: {
       confirmations,

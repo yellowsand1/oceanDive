@@ -6,6 +6,9 @@ import type {} from '@deepseek-ai/dsh-skill'
 import type {} from '@deepseek-ai/dsh-tools'
 import { OceanDiveClient, type CallOptions } from './bridge.ts'
 import { Config as ConfigSchema, resolveConfig, type OceanDiveConfig, type ResolvedOceanDiveConfig } from './config.ts'
+import {
+  ConfirmationBridge, bundledConfirmEndpointPath, type ConfirmationRequest, type ToolApprovalContext,
+} from './confirm.ts'
 import { OceanDiveProtocolError, OceanDiveRuntimeError } from './errors.ts'
 import { jpegSize } from './jpeg.ts'
 import { runCheck, runInstant, type CheckParams, type CheckResult, type InstantParams, type InstantResult } from './operations.ts'
@@ -45,12 +48,19 @@ export class OceanDiveService extends Service implements OceanDiveToolsHost {
   readonly config: ResolvedOceanDiveConfig
   readonly client: OceanDiveClient
   private readonly runtime?: BundledRuntime
+  private readonly confirmBridge?: ConfirmationBridge
+  private readonly approvalContexts = new Set<ToolApprovalContext>()
 
   constructor(ctx: Context, config: OceanDiveConfig = {}) {
     super(ctx, 'oceandive')
     this.config = resolveConfig(config)
     if (this.config.runtime.backend === 'bundled') {
       const runtimeConfig = this.config.runtime
+      const confirmEndpoint = bundledConfirmEndpointPath(runtimeConfig.dir)
+      this.confirmBridge = new ConfirmationBridge({
+        endpointPath: confirmEndpoint,
+        handler: (request) => this.requestConfirmation(request),
+      })
       this.runtime = new BundledRuntime({
         dir: runtimeConfig.dir,
         python: runtimeConfig.python,
@@ -59,13 +69,18 @@ export class OceanDiveService extends Service implements OceanDiveToolsHost {
         confirmations: runtimeConfig.confirmations,
         ...(runtimeConfig.provider === undefined ? {} : { provider: runtimeConfig.provider }),
         ...(runtimeConfig.decider === undefined ? {} : { decider: runtimeConfig.decider }),
+        ...(runtimeConfig.display === undefined ? {} : { display: runtimeConfig.display }),
+        ...(runtimeConfig.excludeBundleIds.length === 0 ? {} : { excludeBundleIds: runtimeConfig.excludeBundleIds }),
+        ...(runtimeConfig.fps === undefined ? {} : { fps: runtimeConfig.fps }),
+        ...(runtimeConfig.maxEdge === undefined ? {} : { maxEdge: runtimeConfig.maxEdge }),
+        ...(runtimeConfig.jpegQuality === undefined ? {} : { jpegQuality: runtimeConfig.jpegQuality }),
+        env: { OCEANDIVE_RUNTIME_CONFIRM_ENDPOINT: confirmEndpoint },
       })
       this.client = new OceanDiveClient({ socketPath: this.runtime.endpointPath, timeoutMs: this.config.timeoutMs })
-      const runtime = this.runtime
       ctx.effect(() => {
         // Start with the plugin; bootstrap/startup failures surface on the first online tool call.
-        void runtime.ensureStarted().catch(() => {})
-        return () => { void runtime.stop() }
+        void this.startBundledRuntime().catch(() => {})
+        return () => { void this.stopBundledRuntime() }
       }, 'oceanDive: bundled runtime')
     } else {
       this.client = new OceanDiveClient({
@@ -82,11 +97,61 @@ export class OceanDiveService extends Service implements OceanDiveToolsHost {
     }
   }
 
+  private async startBundledRuntime(): Promise<void> {
+    if (this.confirmBridge !== undefined) await this.confirmBridge.start()
+    if (this.runtime !== undefined) await this.runtime.ensureStarted()
+  }
+
+  private async stopBundledRuntime(): Promise<void> {
+    try {
+      await this.runtime?.stop()
+    } finally {
+      await this.confirmBridge?.stop()
+    }
+  }
+
+  /** Ask the dsh user (through ctx.approval) about a Freefall gate confirmation. */
+  private async requestConfirmation(request: ConfirmationRequest): Promise<boolean> {
+    const approval = this.ctx.get('approval') as
+      | { request?: (input: Record<string, unknown>) => Promise<string> }
+      | undefined
+    if (approval === undefined || typeof approval.request !== 'function') return false
+    // A confirmation carries no tool-call id, so only an unambiguous single
+    // active call may be approved; overlapping calls fail closed.
+    if (this.approvalContexts.size !== 1) return false
+    const exec = this.approvalContexts.values().next().value as ToolApprovalContext
+    if (exec.agent === undefined) return false
+    const reason = `Freefall asks confirmation: ${request.line}${request.reason ? ` (${request.reason})` : ''}`
+    try {
+      const outcome = await approval.request({
+        agent: exec.agent,
+        toolName: exec.name ?? 'oceandive',
+        ...(exec.callId === undefined ? {} : { callId: exec.callId }),
+        reason,
+        ...(exec.signal === undefined ? {} : { signal: exec.signal }),
+      })
+      return outcome === 'allowed-once'
+    } catch {
+      return false
+    }
+  }
+
+  /** Keep the active tool execution available while a gated call is running. */
+  private async withApprovalContext<T>(exec: ToolApprovalContext | undefined, task: () => Promise<T>): Promise<T> {
+    if (exec === undefined) return task()
+    this.approvalContexts.add(exec)
+    try {
+      return await task()
+    } finally {
+      this.approvalContexts.delete(exec)
+    }
+  }
+
   /** Make sure the bundled runtime is ready, then return the control client. */
   private async onlineClient(): Promise<OceanDiveClient> {
     if (this.runtime !== undefined) {
       try {
-        await this.runtime.ensureStarted()
+        await this.startBundledRuntime()
       } catch (error) {
         if (error instanceof OceanDiveRuntimeError) throw error
         throw new OceanDiveRuntimeError(error instanceof Error ? error.message : String(error), { cause: error })
@@ -142,8 +207,8 @@ export class OceanDiveService extends Service implements OceanDiveToolsHost {
   }
 
   /** Run validated command lines in order through the brain's safety gate and current mode. */
-  async act(lines: string[], signal?: AbortSignal): Promise<string[]> {
-    return (await this.onlineClient()).act(lines, callOptions(signal))
+  async act(lines: string[], signal?: AbortSignal, approval?: ToolApprovalContext): Promise<string[]> {
+    return this.withApprovalContext(approval, async () => (await this.onlineClient()).act(lines, callOptions(signal)))
   }
 
   /** Match and plan an instant command; uses explicit frame size or the brain's newest frame. */
@@ -165,8 +230,9 @@ export class OceanDiveService extends Service implements OceanDiveToolsHost {
   async runTask(
     args: { text: string; mode?: OceanDiveMode | null; provider?: string | null; decider?: string | null },
     signal?: AbortSignal,
+    approval?: ToolApprovalContext,
   ): Promise<OceanDiveTask> {
-    return (await this.onlineClient()).runTask(args, callOptions(signal))
+    return this.withApprovalContext(approval, async () => (await this.onlineClient()).runTask(args, callOptions(signal)))
   }
 
   /** Look up one task by numeric id. */
@@ -180,9 +246,9 @@ export class OceanDiveService extends Service implements OceanDiveToolsHost {
   }
 
   /** Hand one short mouse step to Freefall's pointer lane as a \`point "..."\` command line. */
-  async point(instruction: string, signal?: AbortSignal): Promise<string[]> {
+  async point(instruction: string, signal?: AbortSignal, approval?: ToolApprovalContext): Promise<string[]> {
     const quoted = instruction.replaceAll('\\', '\\\\').replaceAll('"', '\\"')
-    return this.act([`point "${quoted}"`], signal)
+    return this.act([`point "${quoted}"`], signal, approval)
   }
 
   /** Stop the current task and cancel pending commands. */

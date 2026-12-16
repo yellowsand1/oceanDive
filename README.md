@@ -46,8 +46,11 @@ the input modes and the safety rules.
 
 The plugin never bypasses Freefall's gate or posts OS events on its own. With the bundled runtime, Freefall's local
 `Session` plans, gates and audits every line and Freefall's own capture/input backends act on this computer; `drive`
-mode needs explicit `runtime.allowDrive: true`. With an external brain, the Freefall app stays the client that captures
-the screen and injects input, and all tools obey the modes, confirmations and rules of the connected app.
+mode needs explicit `runtime.allowDrive: true`, and confirm-required lines are routed to dsh's user approval flow when
+an approval channel is active (otherwise they fail closed). With an external brain, the Freefall app stays the client
+that captures the screen and injects input, and all tools obey the modes, confirmations and rules of the connected app.
+For an honest list of what is still missing compared with the Freefall app (Live/voice, background mode, `#N`
+elements, pointer lane, `open`/`copy`, overlays, `ctx.llm` model routing and more), see [docs/gaps.md](docs/gaps.md).
 
 ## Requirements
 
@@ -144,9 +147,14 @@ patch replaces the row's whole `config`, so restate any keys you keep:
 | `runtime.dir` | `$DSH_HOME/oceandive/runtime` or `~/.cache/oceanDive/runtime` | Managed directory for the venv, runtime log and control endpoint. |
 | `runtime.bootstrap` | `true` | Create/update the managed venv from `vendor/freefall/requirements-runtime.txt` on first start. |
 | `runtime.allowDrive` | `false` | Allow Freefall `drive` mode (real pointer and keyboard input) in the bundled runtime. |
-| `runtime.confirmations` | `true` | Bundled runtime: `true` denies lines the gate would ask about (`(not confirmed)`); `false` applies Freefall's confirmations-off rules (quit/close still denied). |
-| `runtime.provider` | unset | Optional planner provider override for `run_task`, e.g. `openrouter:google/gemini-3.1-flash-lite`; Freefall's env vars and config still apply. |
+| `runtime.confirmations` | `true` | Bundled runtime: `true` asks dsh approval for lines the gate would ask about, granting only on `allowed-once` and denying (`(not confirmed)`) when no approval channel/agent context is active; `false` applies Freefall's confirmations-off rules (quit/close still ask and can be approved or denied). Background `run_task` confirmations after the tool returned fail closed. |
+| `runtime.provider` | unset | Optional planner provider override for `run_task`, e.g. `openrouter:google/gemini-3.1-flash-lite` or `deepseek:deepseek-flash` (with `DEEPSEEK_API_KEY` in the runtime environment); Freefall's env vars and config still apply. |
 | `runtime.decider` | unset | Optional decision backend override for `decide` and the gate, e.g. `local` or `openai:gpt-6-luna` (falls back to `local` without a key). |
+| `runtime.display` | unset (`0`) | Bundled runtime capture display: `0` = display under the cursor, or a 1-based display index (0–64). |
+| `runtime.excludeBundleIds` | `[]` | Bundled runtime: bundle identifiers excluded from macOS ScreenCaptureKit capture. |
+| `runtime.fps` | unset (`4`) | Bundled runtime capture rate in frames per second (0.1–30). |
+| `runtime.maxEdge` | unset (`1280`) | Bundled runtime longest edge of a captured frame in pixels (320–4096). |
+| `runtime.jpegQuality` | unset (`70`) | Bundled runtime JPEG quality of captured frames (1–100). |
 | `check.confirmations` | `true` | Offline check: whether risky actions would ask for confirmation. |
 | `check.threshold` | `0.6` | Offline check: risk score (0–1) at or above which an action asks. |
 | `check.levels` | `5` | Offline check: number of risk levels (2–10). |
@@ -269,11 +277,17 @@ reason) and `oceandive_instant` never produces them.
 - The plugin never reads, stores or asks for credentials. Freefall's gate and command parser refuse overlay text that
   asks for passwords or codes; password and secure fields are Freefall's business and are never read by this plugin.
 - `oceandive_act` and `oceandive_point` go through the brain's real safety gate, current mode and confirmations
-  (app-side with an external brain; with the bundled runtime a line the gate would ask about is denied unless
-  `runtime.confirmations` is false). `oceandive_check` is a local heuristic preview (offline `LocalDecider`), not an
+  (app-side with an external brain). With the bundled runtime and `runtime.confirmations: true`, a line the gate would
+  ask about is sent through a private local confirmation channel to dsh's `ctx.approval`; only an explicit
+  `allowed-once` lets it run, and without an approval service, an active agent turn or a grant it is denied
+  (`(not confirmed)`). With `runtime.confirmations: false`, Freefall's confirmations-off rules apply (quit/close still
+  ask and can be approved or denied). `oceandive_check` is a local heuristic preview (offline `LocalDecider`), not an
   authorization: do not treat `allow` from `oceandive_check` as permission to bypass a brain refusal or a confirmation.
-- If a line is denied or not confirmed, report it and ask the user. Esc twice is Freefall's kill switch; the user's
-  own input always wins in drive and dry-run modes.
+- If a line is denied or not confirmed, report it and ask the user. In the bundled runtime Freefall's own OS input
+  monitor provides the kill switch (press Esc twice to stop the current run before its next input) and interrupts the
+  current run on real user input; the next call starts fresh. If the input monitor is unavailable, a real drive
+  runtime refuses to start. `run_task` confirmations raised after the tool call returns have no active approval context
+  and fail closed.
 - Tool failures keep the brain's original error text (and hints where the plugin adds them). Cancellation through
   `exec.signal` aborts the control connection; a call that timed out leaves no background work running in the plugin.
 
@@ -297,11 +311,14 @@ reason) and `oceandive_instant` never produces them.
 - **Bundled runtime**: Freefall 0.2.0's Python source is vendored under `vendor/freefall/` and started by
   `python/oceandive_runtime.py`. Automated tests use a still capturer and a recording input backend and cover observe,
   act (dry-run and drive planning, gate and recorded events), protocol errors, stale endpoints, startup exit codes,
-  decide, instant run_task, tasks, modes, confirmations and drive consent; supervisor unit tests cover managed-venv
-  bootstrap and failures, requirements stamp invalidation, startup timeout, concurrent startup and the win32
-  loopback-token endpoint. CI runs the runtime smoke on Ubuntu, macOS and Windows. Real ScreenCaptureKit capture
-  through the bundled runtime was verified on macOS; real OS input injection through Quartz/Win32 was not exercised by
-  automated tests (events were recorded instead).
+  decide, instant run_task, tasks, modes, confirmations and drive consent, Esc-twice kill switch and user-input
+  interruption (synthetic monitor events), the confirmation bridge granted/denied through dsh approval, refusal to
+  drive without an input monitor, and capture tuning flags; supervisor unit tests cover managed-venv bootstrap and
+  failures, requirements stamp invalidation, startup timeout, concurrent startup, the win32 loopback-token endpoint
+  and confirmation bridge fail-closed paths. `pnpm test` currently runs 6 files / 80 tests; `scripts/runtime-smoke.mjs`
+  runs 43 checks. CI runs the runtime smoke on Ubuntu, macOS and Windows. Real ScreenCaptureKit capture through the
+  bundled runtime was verified on macOS; real OS input injection through Quartz/Win32 was not exercised by automated
+  tests (events were recorded instead).
 - **External brain**: the control protocol is taken from Freefall 0.2.0's `mcp/__init__.py` (`Bridge`) and
   `server/session.py` (`Session.call`), and tests drive fake unix-socket and loopback-token servers that speak that
   protocol, including `{offline: true}`, `{error: ...}`, malformed replies, timeouts and aborts. No live Freefall app
@@ -420,12 +437,18 @@ GitHub Actions and pnpm dependencies updated weekly.
   protocol error.
 - `oceandive_observe` depends on dsh's attachment service for the image; without it the tool returns metadata and a
   note instead of a picture.
-- The bundled runtime offers `dry-run`, `drive` (with `runtime.allowDrive: true`) and `guide`. `background` mode,
-  accessibility element commands (`#N`), `open`/`copy` lines, the confirmation prompt and the drawing overlay need the
-  Freefall app client (external brain); with the bundled runtime, lines the gate would ask about are denied while
-  `runtime.confirmations` is true.
-- `run_task` with a non-instant task needs a planner model API key configured for Freefall (for example
-  `OPENROUTER_API_KEY`); `decide` and the safety gate fall back to the offline decider when their backend has no key.
+- The bundled runtime offers `dry-run`, `drive` (with `runtime.allowDrive: true`, and only when Freefall's OS input
+  monitor is available; Linux has no monitor, so real drive is refused) and `guide` as a non-acting planner (no
+  visible drawing overlay). `background` mode, accessibility element commands (`#N`), the pointer lane
+  (`oceandive_point`), `open`/`copy` lines and overlays need the Freefall app client (external brain).
+  `runtime.confirmations: true` routes confirm-required lines to dsh approval for interactive calls; confirmations
+  raised by a background `run_task` after the tool returned are denied.
+- `run_task` with a non-instant task needs a planner model configured for Freefall (for example
+  `runtime.provider: deepseek:deepseek-flash` with `DEEPSEEK_API_KEY`, or `OPENROUTER_API_KEY`). The plugin does not
+  yet route planner/decider calls through dsh's `ctx.llm`, so a DeepSeek provider configured only inside dsh is not
+  visible to Freefall; `decide` and the safety gate fall back to the offline decider when their backend has no key.
+- Freefall Live (realtime voice/video) is not exposed by the control protocol or this plugin. See [docs/gaps.md](docs/gaps.md)
+  for the full list of gaps and the roadmap.
 
 ## License
 

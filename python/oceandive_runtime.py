@@ -20,10 +20,19 @@ confirmations are on any line the gate would ask about is denied immediately
 ("not confirmed"). With confirmations off the gate follows Freefall's
 "confirmations off" rules (close/quit shortcuts still ask and are denied).
 
-Tests and CI can supply two environment variables:
+Tests and CI can supply environment hooks:
   OCEANDIVE_RUNTIME_FAKE_FRAME=/path/frame.jpg   use a still image as the screen
   OCEANDIVE_RUNTIME_RECORD_INPUT=/path/events    record input events as NDJSON
                                                   instead of posting them
+  OCEANDIVE_RUNTIME_TEST_INPUT_EVENTS=[...]      feed synthetic user-input
+                                                  events to the input monitor (tests)
+  OCEANDIVE_RUNTIME_CONFIRM_ENDPOINT=path        plugin confirmation bridge
+                                                  (unix socket, or Windows endpoint
+                                                  JSON file) for confirm-required lines
+
+The OS input monitor (Esc twice kills, real user input interrupts/pauses) is
+Freefall's own listen-only tap. When a real drive session cannot start it, the
+shim refuses drive rather than running without the kill switch.
 """
 from __future__ import annotations
 
@@ -31,11 +40,13 @@ import argparse
 import asyncio
 import hmac
 import json
+import math
 import os
 import secrets
 import signal
 import sys
 import tempfile
+import time
 import traceback
 from dataclasses import asdict
 from pathlib import Path
@@ -60,6 +71,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="on: confirm-required lines are denied; off: Freefall's confirmations-off rules")
     p.add_argument("--provider", help="planner provider override (e.g. openrouter:google/gemini-3.1-flash-lite)")
     p.add_argument("--decider", help="decision backend override (e.g. local, openai:gpt-6-luna)")
+    p.add_argument("--display", type=int, help="capture display: 0 = under the cursor, or a 1-based display index")
+    p.add_argument("--exclude-bundle-id", action="append", dest="exclude_bundle_ids",
+                   help="bundle identifier excluded from screen capture (repeatable)")
+    p.add_argument("--fps", type=float, help="capture frame rate")
+    p.add_argument("--max-edge", type=int, help="longest edge of a captured frame in pixels")
+    p.add_argument("--jpeg-quality", type=int, help="JPEG quality of captured frames (1-100)")
     return p.parse_args(argv)
 
 
@@ -96,11 +113,53 @@ class RecordingBackend:
         self.file.flush()
 
 
+class SessionKillSwitch:
+    """One kill-switch state for the session, reset when the next run starts.
+
+    Freefall's CLI process exits when Esc is pressed twice. The runtime is
+    long-lived, so a kill stops the current run and is cleared before the next
+    act/decide/run_task call.
+    """
+
+    def __init__(self, window_s: float = 1.0):
+        from freefall.safety.killswitch import KillSwitch
+
+        self.window_s = window_s
+        self._inner = KillSwitch(window_s)
+
+    def reset(self) -> None:
+        from freefall.safety.killswitch import KillSwitch
+
+        self._inner = KillSwitch(self.window_s)
+
+    def on_escape(self, t: float) -> bool:
+        return self._inner.on_escape(t)
+
+    def trigger(self, reason: str) -> None:
+        self._inner.trigger(reason)
+
+    @property
+    def stopped(self) -> bool:
+        return self._inner.stopped
+
+    @property
+    def reason(self) -> str | None:
+        return self._inner.reason
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     load_config, vendor_has_key, dispatch, session_mod, DisplayGeometry, Image = load_freefall()
 
-    overrides = {"provider": args.provider, "decider": args.decider}
+    overrides = {
+        "provider": args.provider,
+        "decider": args.decider,
+        "display": args.display,
+        "exclude_bundle_ids": args.exclude_bundle_ids,
+        "fps": args.fps,
+        "max_edge": args.max_edge,
+        "jpeg_quality": args.jpeg_quality,
+    }
     try:
         cfg = load_config(None, overrides)
         if not vendor_has_key(cfg, cfg.decider):
@@ -121,12 +180,13 @@ def main(argv: list[str] | None = None) -> int:
 
         import freefall.capture.backends as capture_backends
         import freefall.capture.displays as capture_displays
+        from freefall.capture.gate import downscale
 
         class FakeCaptureBackend:
             name = "fake"
 
             def grab(self, display, max_edge):
-                return still.copy()
+                return downscale(still.copy(), max_edge)
 
         def make_backend(prefer="auto", exclude_bundle_ids=None):
             return FakeCaptureBackend()
@@ -143,13 +203,20 @@ def main(argv: list[str] | None = None) -> int:
     if record_input_path:
         recorder = RecordingBackend(record_input_path)
 
+    from freefall.act.interrupt import UserInputMonitor
+
+    killswitch = SessionKillSwitch()
+    monitor_state: dict = {"monitor": None, "brain": None, "loop": None}
+
     # Local live input: Freefall's local Session builds a WireSink with
     # Executor(DryRunBackend, live=False). Use Freefall's real input backend
-    # (Quartz/Win32) whenever the session is in a live mode.
+    # (Quartz/Win32) whenever the session is in a live mode, and share the
+    # session kill switch with every executor.
     original_sink_init = dispatch.WireSink.__init__
 
     def sink_init(self, session, scripted=False):
         original_sink_init(self, session, scripted=scripted)
+        self.killswitch = killswitch
         if session.local and session.mode != "dry-run":
             if recorder is not None:
                 self.backend = recorder
@@ -161,16 +228,117 @@ def main(argv: list[str] | None = None) -> int:
 
     dispatch.WireSink.__init__ = sink_init
 
-    # No interactive confirmation channel: a gate confirm is denied at once.
-    async def deny_confirm(self, cmd, verdict):
-        return False
+    # Let the shared kill switch stop the current brain and let real user
+    # input interrupt it (Freefall's Brain.interrupt), as the CLI wires it.
+    original_brain_init = dispatch.SessionBrain.__init__
 
-    dispatch.WireGate.ask = deny_confirm
+    def brain_init(self, *b_args, **b_kwargs):
+        original_brain_init(self, *b_args, **b_kwargs)
+        monitor_state["brain"] = self
+        if isinstance(self.executor, dispatch.WireSink):
+            self.executor.user_event_count = lambda: self.takeovers
+        monitor = monitor_state["monitor"]
+        if monitor is not None:
+            self.user_idle = monitor.idle_for
+
+    dispatch.SessionBrain.__init__ = brain_init
+
+    # A killed run is over; Freefall's CLI exits, but this runtime stays up so
+    # the next act/decide/run_task starts with a fresh kill switch.
+    original_call = session_mod.Session.call
+
+    async def call_with_reset(self, op, **kwargs):
+        if op in ("act", "decide", "run_task") and not self.turn_busy() and killswitch.stopped:
+            killswitch.reset()
+        return await original_call(self, op, **kwargs)
+
+    session_mod.Session.call = call_with_reset
+
+    # Gate confirmations go to the plugin's confirmation bridge when one is
+    # configured (the plugin asks the dsh user through its approval service);
+    # otherwise they fail closed at once.
+    confirm_endpoint = os.environ.get("OCEANDIVE_RUNTIME_CONFIRM_ENDPOINT", "").strip()
+
+    async def ask_confirmation(self, cmd, verdict):
+        if not confirm_endpoint:
+            return False
+        payload = {
+            "line": getattr(cmd, "raw", str(cmd)),
+            "reason": str(getattr(verdict, "reason", "") or ""),
+            "risk": (
+                float(verdict.risk)
+                if isinstance(getattr(verdict, "risk", None), (int, float))
+                and math.isfinite(verdict.risk)
+                else None
+            ),
+        }
+        writer = None
+        try:
+            async with asyncio.timeout(60):
+                if sys.platform == "win32":
+                    with open(confirm_endpoint, encoding="utf-8") as fh:
+                        endpoint = json.load(fh)
+                    payload["token"] = endpoint["token"]
+                    reader, writer = await asyncio.open_connection("127.0.0.1", int(endpoint["port"]))
+                else:
+                    reader, writer = await asyncio.open_unix_connection(confirm_endpoint)
+                writer.write((json.dumps(payload, allow_nan=False) + "\n").encode())
+                await writer.drain()
+                line = await reader.readline()
+            reply = json.loads(line) if line else None
+            return isinstance(reply, dict) and reply.get("approved") is True
+        except Exception as exc:
+            print(f"oceandive runtime: confirmation bridge failed: {exc}", flush=True)
+            return False
+        finally:
+            if writer is not None:
+                try:
+                    writer.close()
+                    await writer.wait_closed()
+                except Exception:
+                    pass
+
+    dispatch.WireGate.ask = ask_confirmation
 
     session = session_mod.Session(cfg)
     session.modes = {"dry-run", "guide", "drive"}
     session.consent = bool(args.allow_drive)
     session.confirmations = args.confirmations == "on"
+
+    def start_input_monitor(loop):
+        def on_user_input(kind, keycode=None, at=None):
+            brain = monitor_state["brain"]
+            if brain is None:
+                return
+            loop.call_soon_threadsafe(
+                brain.interrupt, f"user {kind}", keycode, time.monotonic() if at is None else at,
+            )
+
+        def on_kill():
+            print("oceandive runtime: kill switch: Esc pressed twice", flush=True)
+
+        monitor = UserInputMonitor(killswitch, on_user_input=on_user_input, on_kill=on_kill).start()
+        monitor_state["monitor"] = monitor
+        monitor_state["loop"] = loop
+        if monitor.error:
+            print(f"oceandive runtime: input monitor unavailable: {monitor.error}", flush=True)
+        # Tests: feed synthetic user-input events to the monitor on this loop.
+        spec = os.environ.get("OCEANDIVE_RUNTIME_TEST_INPUT_EVENTS", "").strip()
+        if spec:
+            for item in json.loads(spec):
+                loop.call_later(
+                    max(0.0, float(item.get("delay_ms", 0)) / 1000.0),
+                    monitor.handle,
+                    str(item.get("kind", "key_down")),
+                    item.get("keycode"),
+                    bool(item.get("tagged", False)),
+                )
+        return monitor
+
+    # Real drive input must never run without Freefall's kill switch; test
+    # runs with the recording backend post nothing and may run without a tap.
+    def input_monitor_disabled() -> bool:
+        return os.environ.get("OCEANDIVE_RUNTIME_DISABLE_INPUT_MONITOR", "").strip() == "1"
 
     async def control(reader, writer, token=None):
         result: dict
@@ -227,10 +395,13 @@ def main(argv: list[str] | None = None) -> int:
                 server.close()
                 await server.wait_closed()
                 raise
+            mon = monitor_state["monitor"]
+            tap = "on" if mon is not None and not mon.error else "unavailable"
             print(
                 f"oceandive runtime listening on {socket_path} "
                 f"(windows loopback, provider={cfg.provider} decider={cfg.decider} "
-                f"drive={'allowed' if session.consent else 'locked'} confirmations={args.confirmations})",
+                f"drive={'allowed' if session.consent else 'locked'} confirmations={args.confirmations} "
+                f"input_monitor={tap})",
                 flush=True,
             )
             try:
@@ -248,9 +419,19 @@ def main(argv: list[str] | None = None) -> int:
                     signal.signal(sig, lambda *_: loop.call_soon_threadsafe(stop.set))
                 except Exception:
                     pass
+            mon = None if input_monitor_disabled() else start_input_monitor(loop)
             try:
+                if args.allow_drive and recorder is None and (mon is None or mon.error):
+                    die(
+                        "cannot allow drive without Freefall's input monitor"
+                        + (f": {mon.error}" if mon is not None and mon.error else " (disabled by environment)")
+                        + "; grant Input Monitoring/Accessibility or use dry-run",
+                        EX_CONFIG,
+                    )
                 await serve_windows(stop)
             finally:
+                if mon is not None:
+                    mon.stop()
                 await session.close()
 
     else:
@@ -261,10 +442,12 @@ def main(argv: list[str] | None = None) -> int:
             except FileNotFoundError:
                 pass
             server = await asyncio.start_unix_server(control, path=str(socket_path))
+            mon = monitor_state["monitor"]
+            tap = "on" if mon is not None and not mon.error else "unavailable"
             print(
                 f"oceandive runtime listening on {socket_path} "
                 f"(provider={cfg.provider} decider={cfg.decider} drive={'allowed' if session.consent else 'locked'} "
-                f"confirmations={args.confirmations})",
+                f"confirmations={args.confirmations} input_monitor={tap})",
                 flush=True,
             )
             try:
@@ -285,9 +468,19 @@ def main(argv: list[str] | None = None) -> int:
                     loop.add_signal_handler(sig, stop.set)
                 except (NotImplementedError, RuntimeError):
                     pass
+            mon = None if input_monitor_disabled() else start_input_monitor(loop)
             try:
+                if args.allow_drive and recorder is None and (mon is None or mon.error):
+                    die(
+                        "cannot allow drive without Freefall's input monitor"
+                        + (f": {mon.error}" if mon is not None and mon.error else " (disabled by environment)")
+                        + "; grant Input Monitoring/Accessibility or use dry-run",
+                        EX_CONFIG,
+                    )
                 await serve_unix(stop)
             finally:
+                if mon is not None:
+                    mon.stop()
                 await session.close()
 
     try:

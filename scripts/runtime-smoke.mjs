@@ -11,7 +11,7 @@
  */
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { createConnection } from 'node:net'
+import { createConnection, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -76,6 +76,57 @@ function sendRaw(socketPath, text) {
   })
 }
 
+async function startConfirmServer(name, decide) {
+  const dir = join(work, name)
+  mkdirSync(dir, { recursive: true })
+  const endpointPath = join(dir, IS_WINDOWS ? 'confirm.json' : 'confirm.sock')
+  const requests = []
+  let token
+  if (IS_WINDOWS) token = 'confirm-token'
+  if (!IS_WINDOWS) rmSync(endpointPath, { force: true })
+  const server = createServer((socket) => {
+    let buffer = ''
+    socket.setEncoding('utf8')
+    socket.on('error', () => {})
+    socket.on('data', (chunk) => {
+      buffer += chunk
+      const newline = buffer.indexOf('\n')
+      if (newline < 0) return
+      let request
+      try { request = JSON.parse(buffer.slice(0, newline)) } catch { socket.end('{"approved":false}\n'); return }
+      if (token !== undefined && request.token !== token) {
+        socket.end('{"approved":false}\n')
+        return
+      }
+      delete request.token
+      requests.push(request)
+      let approved = false
+      try { approved = decide(request) === true } catch { approved = false }
+      socket.end(JSON.stringify({ approved }) + '\n')
+    })
+  })
+  await new Promise((resolve, reject) => {
+    server.once('error', reject)
+    if (IS_WINDOWS) {
+      server.listen(0, '127.0.0.1', () => {
+        writeFileSync(endpointPath, JSON.stringify({ port: server.address().port, token }))
+        resolve()
+      })
+    } else {
+      server.listen(endpointPath, resolve)
+    }
+  })
+  return {
+    endpointPath,
+    requests,
+    stop: () => new Promise((resolve) => {
+      const closeAll = server.closeAllConnections
+      server.close(() => resolve())
+      if (typeof closeAll === 'function') closeAll.call(server)
+    }),
+  }
+}
+
 function runToExit(args, env = {}) {
   return new Promise((resolve) => {
     let output = ''
@@ -123,6 +174,9 @@ async function startRuntime(name, flags, env = {}, options = {}) {
       PYTHONUNBUFFERED: '1',
       OCEANDIVE_RUNTIME_FAKE_FRAME: FRAME,
       OCEANDIVE_RUNTIME_RECORD_INPUT: eventsPath,
+      // Real input from whoever runs the smoke test must not interrupt scenarios
+      // that only exercise recorded input; synthetic-event scenarios keep it on.
+      OCEANDIVE_RUNTIME_DISABLE_INPUT_MONITOR: 'OCEANDIVE_RUNTIME_TEST_INPUT_EVENTS' in env ? '0' : '1',
       ...env,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -142,6 +196,19 @@ async function startRuntime(name, flags, env = {}, options = {}) {
     }
   }
   return { socketPath, eventsPath, output: () => output, stop }
+}
+
+function jpegSize(buffer) {
+  let offset = 2
+  while (offset + 9 < buffer.length && buffer[offset] === 0xff) {
+    const marker = buffer[offset + 1]
+    const length = buffer.readUInt16BE(offset + 2)
+    if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+      return { height: buffer.readUInt16BE(offset + 5), width: buffer.readUInt16BE(offset + 7) }
+    }
+    offset += 2 + length
+  }
+  return null
 }
 
 function events(path) {
@@ -170,7 +237,8 @@ try {
     check(typed.value?.[0]?.includes('(ok)') === true, 'confirmations off lets a confirmed-risk line run (Freefall rules)')
     recorded = events(off.eventsPath)
     check(recorded.some((e) => e.kind === 'unicode' && e.text === 'send Bob the report'), 'typing reaches the input backend')
-    check(off.output().includes('drive=allowed') && off.output().includes('confirmations=off'), 'startup line reports drive and confirmations')
+    check(off.output().includes('drive=allowed') && off.output().includes('confirmations=off') && off.output().includes('input_monitor='),
+      'startup line reports drive, confirmations and input monitor state')
 
     const decided = await call(off.socketPath, { op: 'decide', questions: [{ name: 'q', kind: 'choice', instructions: 'pick', options: ['A', 'B'] }] })
     check(decided.value?.[0]?.choice === 'A' && decided.value?.[0]?.backend === 'local', 'decide answers through the local decider')
@@ -245,7 +313,108 @@ try {
     await locked.stop()
   }
 
-  // 4. Startup error paths exit with a clear status instead of hanging.
+  // 4. Esc twice stops the current run; the next run starts fresh.
+  const escKey = IS_WINDOWS ? 0x1b : 53
+  const kill = await startRuntime('kill', ['--allow-drive', '--confirmations', 'off'], {
+    OCEANDIVE_RUNTIME_TEST_INPUT_EVENTS: JSON.stringify([
+      { delay_ms: 600, kind: 'key_down', keycode: escKey },
+      { delay_ms: 800, kind: 'key_down', keycode: escKey },
+    ]),
+  })
+  try {
+    await call(kill.socketPath, { op: 'observe' })
+    await call(kill.socketPath, { op: 'set_mode', mode: 'drive' })
+    const killedRun = await call(kill.socketPath, { op: 'act', lines: ['wait 1200', 'click 10 20'] })
+    const killedEvents = events(kill.eventsPath)
+    check(killedRun.value?.[0]?.includes('wait 1200') === true
+      && !killedRun.value?.some((line) => line.includes('click 10 20 (ok)'))
+      && !killedEvents.some((event) => event.kind === 'mouse_down' && event.x === 10.5),
+    'Esc twice stops the active line batch before the next input event')
+    check(kill.output().includes('kill switch: Esc pressed twice'), 'runtime logs the kill switch trip')
+    const afterKill = await call(kill.socketPath, { op: 'act', lines: ['click 30 40'] })
+    const recovered = events(kill.eventsPath)
+    check(afterKill.value?.[0] === 'click 30 40 (ok)'
+      && recovered.some((event) => event.kind === 'mouse_down' && event.x === 30.5 && event.y === 40.5),
+    'the kill switch resets for the next act call')
+  } finally {
+    await kill.stop()
+  }
+
+  // 5. Real user input interrupts the active run.
+  const interrupt = await startRuntime('interrupt', ['--allow-drive', '--confirmations', 'off'], {
+    OCEANDIVE_RUNTIME_TEST_INPUT_EVENTS: JSON.stringify([
+      { delay_ms: 600, kind: 'mouse_move', keycode: null },
+    ]),
+  })
+  try {
+    await call(interrupt.socketPath, { op: 'observe' })
+    await call(interrupt.socketPath, { op: 'set_mode', mode: 'drive' })
+    const interruptedRun = await call(interrupt.socketPath, { op: 'act', lines: ['wait 1200', 'click 10 20'] })
+    const interruptedEvents = events(interrupt.eventsPath)
+    check(interruptedRun.value?.[0]?.includes('wait 1200') === true
+      && !interruptedRun.value?.some((line) => line.includes('click 10 20 (ok)'))
+      && !interruptedEvents.some((event) => event.kind === 'mouse_down' && event.x === 10.5),
+    'real user input interrupts the active run before the next line')
+    const afterInterrupt = await call(interrupt.socketPath, { op: 'act', lines: ['click 30 40'] })
+    check(afterInterrupt.value?.[0] === 'click 30 40 (ok)', 'a later act call runs after an interruption')
+  } finally {
+    await interrupt.stop()
+  }
+
+  // 6. Gate confirmations reach the plugin confirmation bridge and can be granted or denied.
+  const confirmServer = await startConfirmServer('confirm', (request) => request.line.includes('send Bob the report'))
+  const confirmed = await startRuntime('confirm-runtime', ['--allow-drive', '--confirmations', 'on'], {
+    OCEANDIVE_RUNTIME_CONFIRM_ENDPOINT: confirmServer.endpointPath,
+  })
+  try {
+    await call(confirmed.socketPath, { op: 'observe' })
+    await call(confirmed.socketPath, { op: 'set_mode', mode: 'drive' })
+    const granted = await call(confirmed.socketPath, { op: 'act', lines: ['type "send Bob the report"'] })
+    const grantEvents = events(confirmed.eventsPath)
+    check(granted.value?.[0]?.includes('(ok)') === true
+      && confirmServer.requests.length === 1
+      && confirmServer.requests[0]?.line === 'type "send Bob the report"'
+      && typeof confirmServer.requests[0]?.reason === 'string'
+      && typeof confirmServer.requests[0]?.risk === 'number'
+      && grantEvents.some((event) => event.kind === 'unicode' && event.text === 'send Bob the report'),
+    'a confirmation granted by the bridge lets the line run')
+    const beforeDenied = events(confirmed.eventsPath).length
+    const denied = await call(confirmed.socketPath, { op: 'act', lines: ['press cmd+q'] })
+    check(denied.value?.[0]?.includes('(denied:') === true
+      && denied.value?.[0]?.includes('not confirmed') === true
+      && confirmServer.requests.length === 2
+      && confirmServer.requests[1]?.line === 'press cmd+q'
+      && events(confirmed.eventsPath).length === beforeDenied,
+    'a confirmation rejected by the bridge denies the line and posts nothing')
+  } finally {
+    await confirmed.stop()
+    await confirmServer.stop()
+  }
+
+  // 7. Capture and display tuning flags reach Freefall's config loader.
+  const tuned = await startRuntime('tuned', [
+    '--confirmations', 'on', '--display', '0', '--exclude-bundle-id', 'com.example.Bank',
+    '--fps', '2.5', '--max-edge', '640', '--jpeg-quality', '60',
+    '--provider', 'deepseek:deepseek-flash', '--decider', 'local',
+  ])
+  try {
+    const tunedObserved = await call(tuned.socketPath, { op: 'observe' })
+    const tunedSize = jpegSize(Buffer.from(tunedObserved.value?.jpeg ?? '', 'base64'))
+    check(tunedSize?.width === 640 && tunedSize?.height === 400,
+      'capture tuning flags (max edge, display, fps, jpeg quality, excluded bundles) are applied')
+    check(tuned.output().includes('provider=deepseek:deepseek-flash') && tuned.output().includes('decider=local'),
+      'provider and decider overrides reach the runtime startup line (DeepSeek planner route)')
+  } finally {
+    await tuned.stop()
+  }
+
+  // 8. Startup error paths exit with a clear status instead of hanging.
+  const noMonitor = await runToExit([SCRIPT, '--socket', join(work, 'no-monitor.sock'), '--allow-drive'], {
+    OCEANDIVE_RUNTIME_FAKE_FRAME: FRAME,
+    OCEANDIVE_RUNTIME_DISABLE_INPUT_MONITOR: '1',
+  })
+  check(noMonitor.code === 78 && noMonitor.output.includes('cannot allow drive without Freefall'),
+    'real drive refuses to start without the input monitor')
   const badFrame = await runToExit([SCRIPT, '--socket', join(work, 'bad-frame.sock')], {
     OCEANDIVE_RUNTIME_FAKE_FRAME: join(work, 'missing-frame.jpg'),
   })

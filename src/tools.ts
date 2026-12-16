@@ -3,6 +3,7 @@
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import { defineTool, ToolArgsError, type ToolDefinition } from '@deepseek-ai/dsh-tools'
+import type { ToolApprovalContext } from './confirm.ts'
 import type { ResolvedOceanDiveConfig } from './config.ts'
 import type { OceanDiveTask, DecisionAnswer, DecisionQuestion, OceanDiveMode, QuestionKind } from './protocol.ts'
 import type { InstantParams, InstantResult, CheckParams, CheckResult } from './operations.ts'
@@ -27,16 +28,25 @@ export interface ObservationValue {
 export interface OceanDiveToolsHost {
   readonly config: ResolvedOceanDiveConfig
   observe(options: { includeImage: boolean; signal?: AbortSignal }): Promise<ObservationValue>
-  act(lines: string[], signal?: AbortSignal): Promise<string[]>
+  act(lines: string[], signal?: AbortSignal, approval?: ToolApprovalContext): Promise<string[]>
   instant(params: InstantParams): Promise<InstantResult>
   check(params: CheckParams): Promise<CheckResult>
   decide(questions: DecisionQuestion[], signal?: AbortSignal): Promise<DecisionAnswer[]>
-  runTask(args: { text: string; mode?: OceanDiveMode | null; provider?: string | null; decider?: string | null }, signal?: AbortSignal): Promise<OceanDiveTask>
+  runTask(args: { text: string; mode?: OceanDiveMode | null; provider?: string | null; decider?: string | null }, signal?: AbortSignal, approval?: ToolApprovalContext): Promise<OceanDiveTask>
   taskStatus(id: number, signal?: AbortSignal): Promise<OceanDiveTask>
   tasks(signal?: AbortSignal): Promise<OceanDiveTask[]>
-  point(instruction: string, signal?: AbortSignal): Promise<string[]>
+  point(instruction: string, signal?: AbortSignal, approval?: ToolApprovalContext): Promise<string[]>
   stop(signal?: AbortSignal): Promise<{ stopped: true }>
   setMode(mode: OceanDiveMode, signal?: AbortSignal): Promise<{ mode: string }>
+}
+
+function approvalContext(exec: { agent?: unknown; callId?: unknown; name?: string; signal?: AbortSignal }): ToolApprovalContext {
+  return {
+    ...(exec.agent === undefined ? {} : { agent: exec.agent }),
+    ...(exec.callId === undefined ? {} : { callId: exec.callId }),
+    ...(exec.name === undefined ? {} : { name: exec.name }),
+    signal: exec.signal,
+  }
 }
 
 const OCEANDIVE_MODES_SCHEMA = ['dry-run', 'background', 'drive', 'guide'] as const
@@ -312,7 +322,7 @@ export function createOceanDiveTools(host: OceanDiveToolsHost): ToolDefinition[]
       if (lines.some((line) => line.includes('\n') || line.includes('\r'))) {
         throw new ToolArgsError(['each item in lines must be one command without newline characters'])
       }
-      return host.act([...lines], exec.signal)
+      return host.act([...lines], exec.signal, approvalContext(exec))
     },
     presentCall: (args) => ({
       card: 'generic',
@@ -541,7 +551,7 @@ export function createOceanDiveTools(host: OceanDiveToolsHost): ToolDefinition[]
         mode: args.mode ?? null,
         provider: args.provider?.trim() ?? null,
         decider: args.decider?.trim() ?? null,
-      }, exec.signal)
+      }, exec.signal, approvalContext(exec))
     },
     presentCall: (args) => ({
       card: 'generic',
@@ -586,7 +596,7 @@ export function createOceanDiveTools(host: OceanDiveToolsHost): ToolDefinition[]
     },
     execute: async (args, exec) => {
       if (args.instruction.trim() === '') throw new ToolArgsError(['instruction must not be empty'])
-      return host.point(args.instruction.trim(), exec.signal)
+      return host.point(args.instruction.trim(), exec.signal, approvalContext(exec))
     },
     presentCall: (args) => ({ card: 'generic', title: `oceanDive pointer: ${args.instruction}`, kind: 'execute' }),
   })

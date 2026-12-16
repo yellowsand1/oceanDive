@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **Real OS input monitor and kill switch in the bundled runtime**: Freefall's `UserInputMonitor` and shared
+  `KillSwitch` are wired to the local runtime. Esc twice stops the current run before its next input, real user
+  input interrupts the active run, and the switch resets before the next `act`/`decide`/`run_task`. The startup line
+  reports `input_monitor=on|unavailable`; a real drive runtime refuses to start when the monitor is unavailable.
+  Synthetic monitor events (`OCEANDIVE_RUNTIME_TEST_INPUT_EVENTS`) keep tests off real OS input.
+- **Interactive confirmations through dsh approval**: a private local confirmation bridge (`src/confirm.ts`,
+  unix socket on POSIX / loopback token on Windows) forwards Freefall gate confirmations from the bundled runtime to
+  dsh's `ctx.approval` for the active tool call. Only `allowed-once` grants the line; missing approval service/context,
+  rejection, cancellation, timeout or malformed requests fail closed (`(not confirmed)`). With
+  `runtime.confirmations: false` Freefall's confirmations-off rules apply. Background `run_task` confirmations raised
+  after the tool returned have no active context and fail closed.
+- **Capture tuning config**: new `runtime.{display, excludeBundleIds, fps, maxEdge, jpegQuality}` options pass
+  through to Freefall's config loader for the bundled runtime; the fake-frame capturer honors `maxEdge`.
+- New tests: `tests/confirm.test.ts` (4), `OceanDiveService` approval routing in `tests/runtime.test.ts` (now 14),
+  and runtime smoke checks for kill switch, user-input interruption, confirmation bridge, monitor refusal and capture
+  tuning (43 checks total). `pnpm test` now runs 6 files / 80 tests. Added `docs/gaps.md` with the honest gap audit and
+  roadmap, and updated READMEs, Skill and reverse-engineering notes; `runtime.provider: deepseek:deepseek-flash` with
+  `DEEPSEEK_API_KEY` is documented as the direct Freefall route.
 - Expanded bundled-runtime coverage: unit tests for venv/bootstrap failures, requirements stamp invalidation,
   startup timeout, concurrent `ensureStarted`, the win32 loopback-token endpoint and runtime startup errors surfaced
   through the service; runtime smoke tests for protocol errors, stale endpoints, startup exit codes and Windows
