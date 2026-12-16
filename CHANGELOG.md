@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Real dsh integration check (`scripts/dsh-integration.mjs` + `tests/dsh/probe.mjs`) wired into CI: boots a web
+  profile on dsh 0.2.2-rc.1, drives all eleven `oceandive_*` tools through `ctx.tools.execute` against a fake control
+  socket, and checks the image attachment and schema rejections.
+
 ## 0.1.0 (2026-12-16)
 
 First release.

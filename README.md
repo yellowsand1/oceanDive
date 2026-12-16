@@ -297,6 +297,18 @@ Windows endpoint flow. The fixture is generated with Python 3.11; Python 3.12 ch
 sum, which shifts `LocalDecider` choice probabilities by one unit in the last place, so the CI oracle job pins Python
 3.11.
 
+To run the dsh integration check locally against a throwaway web profile:
+
+```sh
+DSH_HOME=/tmp/dsh-it dsh --profile it --from-default-profile web --dump-config > /dev/null
+DSH_HOME=/tmp/dsh-it dsh plugin --profile it add .
+DSH_HOME=/tmp/dsh-it node scripts/dsh-integration.mjs it
+```
+
+It boots `dsh --profile it --no-open --port 0` with a patch that points oceanDive at a fake control socket and mounts
+`tests/dsh/probe.mjs`, which executes every `oceandive_*` tool through `ctx.tools.execute` (including the real
+attachments service) and asserts the results.
+
 Source layout:
 
 | Path | Role |
@@ -312,6 +324,7 @@ Source layout:
 | `src/service.ts` | `OceanDiveService` (`ctx.oceandive`): registration, observation image attachment, host methods. |
 | `src/index.ts` | Default service export plus public named exports. |
 | `scripts/oracle.py` | Differential oracle generator (runs the original Python modules). |
+| `scripts/dsh-integration.mjs`, `tests/dsh/probe.mjs` | Real dsh integration check: boots a web profile with a fake brain socket and exercises every tool. |
 
 ## CI and releases
 
@@ -320,8 +333,10 @@ Source layout:
 - **test** — `pnpm install --frozen-lockfile`, `pnpm run typecheck` and `pnpm test` on Node 22.19.0 and 24.x;
 - **oracle** — regenerates `tests/fixtures/oracle.json` from Freefall 0.2.0 at a pinned commit and fails if the
   committed fixture has drifted;
-- **package** — runs `pnpm pack`, checks the tarball file list, then installs both the tarball and the checkout into
-  fresh dsh 0.2.2-rc.1 profiles and verifies the composed `# == oceanDive` / `id: oceandive` row.
+- **package** — runs `pnpm pack`, checks the tarball file list, installs both the tarball and the checkout into fresh
+  dsh 0.2.2-rc.1 profiles to verify the composed `# == oceanDive` / `id: oceandive` row, then boots a web profile with
+  a probe plugin and a fake brain Unix socket and drives all eleven tools (plus image attachment and schema rejection
+  checks) through the real `ctx.tools.execute`.
 
 `.github/workflows/release.yml` runs on `v*` tag pushes (or manually with an existing tag from
 **Actions → Release → Run workflow**): it checks that the tag matches `package.json`, runs the type checks and tests,

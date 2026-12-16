@@ -216,6 +216,16 @@ FREEFALL_SRC=refs/freefall/src pnpm run oracle   # 默认即 refs/freefall/src
 
 `tests/fixtures/oracle.json` 包含 1,440 条由 Freefall 0.2.0 自身 Python 模块（`commands`、`draw`、`instant`、`decide.local`、`safety.gate`、`open_links`、`brain.stream_guard`）产生的用例；`tests/oracle.test.ts` 断言 TypeScript 移植对每一条都返回完全相同的结果。此外 `tests/plugin.test.ts` 用真实 Cordis 服务对接假控制服务器，校验每个工具的规范输出满足其声明的输出 schema；`tests/bridge.test.ts` 覆盖传输、协议错误、超时、中止与 Windows endpoint 流程。夹具使用 Python 3.11 生成；Python 3.12 把浮点 `sum()` 改成了补偿求和，会让 `LocalDecider` 的选择概率在最后一位上产生差异，因此 CI 的 oracle 任务固定使用 Python 3.11。
 
+也可以对一次性 web profile 在本地运行 dsh 集成检查：
+
+```sh
+DSH_HOME=/tmp/dsh-it dsh --profile it --from-default-profile web --dump-config > /dev/null
+DSH_HOME=/tmp/dsh-it dsh plugin --profile it add .
+DSH_HOME=/tmp/dsh-it node scripts/dsh-integration.mjs it
+```
+
+该脚本会用指向假控制 socket 的 patch 启动 `dsh --profile it --no-open --port 0`，并挂载 `tests/dsh/probe.mjs`，通过 `ctx.tools.execute`（含真实附件服务）执行每个 `oceandive_*` 工具并断言结果。
+
 源码布局：
 
 | 路径 | 作用 |
@@ -231,6 +241,7 @@ FREEFALL_SRC=refs/freefall/src pnpm run oracle   # 默认即 refs/freefall/src
 | `src/service.ts` | `OceanDiveService`（`ctx.oceandive`）：注册、观察图片附件、宿主方法。 |
 | `src/index.ts` | 默认导出服务及公共具名导出。 |
 | `scripts/oracle.py` | 差分 oracle 生成器（运行原始 Python 模块）。 |
+| `scripts/dsh-integration.mjs`、`tests/dsh/probe.mjs` | 真实 dsh 集成检查：用假 brain socket 启动 web profile 并执行全部工具。 |
 
 ## CI 与发布
 
@@ -238,7 +249,7 @@ FREEFALL_SRC=refs/freefall/src pnpm run oracle   # 默认即 refs/freefall/src
 
 - **test** — 在 Node 22.19.0 与 Node 24.x 上执行 `pnpm install --frozen-lockfile`、`pnpm run typecheck` 与 `pnpm test`；
 - **oracle** — 用固定提交的 Freefall 0.2.0 重新生成 `tests/fixtures/oracle.json`，若与已提交的夹具不一致则失败；
-- **package** — 运行 `pnpm pack` 并核对 tarball 文件清单，再把 tarball 与本地检出分别安装到全新的 dsh 0.2.2-rc.1 profile，校验合成配置中的 `# == oceanDive` 与 `id: oceandive` 行。
+- **package** — 运行 `pnpm pack` 并核对 tarball 文件清单，把 tarball 与本地检出分别安装到全新的 dsh 0.2.2-rc.1 profile 并校验合成配置中的 `# == oceanDive` 与 `id: oceandive` 行，再用探针插件与假 brain Unix socket 启动 web profile，通过真实的 `ctx.tools.execute` 执行全部 11 个工具（并检查图片附件与参数校验拒绝）。
 
 `.github/workflows/release.yml` 在推送 `v*` 标签时触发（也可在 **Actions → Release → Run workflow** 中指定已有标签手动运行）：校验标签与 `package.json` 版本一致，运行类型检查与测试，打包 `oceanDive-<version>.tgz` 及对应的 SHA-256 校验文件，并把两者附到 GitHub Release。由于 npm 不接受新建包使用大小写混合的包名 `oceanDive`，暂未自动化 npm 发布。`.github/dependabot.yml` 每周检查 GitHub Actions 与 pnpm 依赖更新。
 

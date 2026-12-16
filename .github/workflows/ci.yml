@@ -82,7 +82,7 @@ jobs:
         run: git diff --exit-code -- tests/fixtures/oracle.json
 
   package:
-    name: Package and dsh install smoke test
+    name: Package, dsh install and integration check
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -150,3 +150,12 @@ jobs:
           grep -q '^# == oceanDive$' "$RUNNER_TEMP/checkout-dump.yml"
           grep -q '^- id: oceandive$' "$RUNNER_TEMP/checkout-dump.yml"
           grep -q '^  name: oceanDive$' "$RUNNER_TEMP/checkout-dump.yml"
+
+      - name: Boot a web profile and exercise all tools inside dsh
+        env:
+          DSH_HOME: ${{ runner.temp }}/dsh-home
+          DSH_TELEMETRY_DISABLED: '1'
+        run: |
+          dsh --profile integration --from-default-profile web --dump-config > /dev/null
+          dsh plugin --profile integration add "./$PACKED_TARBALL"
+          node scripts/dsh-integration.mjs integration
