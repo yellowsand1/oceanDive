@@ -10,7 +10,7 @@
  *   OCEANDIVE_PYTHON=/path/to/venv/bin/python node scripts/runtime-smoke.mjs
  */
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -20,6 +20,7 @@ const REPO = resolve(fileURLToPath(new URL('.', import.meta.url)), '..')
 const PYTHON = process.env.OCEANDIVE_PYTHON || process.argv[2] || 'python3'
 const SCRIPT = join(REPO, 'python', 'oceandive_runtime.py')
 const FRAME = join(REPO, 'tests', 'fixtures', 'frame-1280x800.jpg')
+const IS_WINDOWS = process.platform === 'win32'
 const work = mkdtempSync(join(tmpdir(), 'odrt-'))
 
 const failures = []
@@ -28,12 +29,30 @@ function check(ok, message) {
   if (!ok) failures.push(message)
 }
 
+function readEndpoint(socketPath) {
+  try {
+    const endpoint = JSON.parse(readFileSync(socketPath, 'utf8'))
+    if (typeof endpoint.port !== 'number' || typeof endpoint.token !== 'string') return null
+    return endpoint
+  } catch {
+    return null
+  }
+}
+
 function call(socketPath, request) {
   return new Promise((resolve, reject) => {
-    const socket = createConnection(socketPath)
+    let socket
+    if (IS_WINDOWS) {
+      const endpoint = readEndpoint(socketPath)
+      if (endpoint === null) { reject(new Error('control endpoint is not ready')); return }
+      socket = createConnection({ host: '127.0.0.1', port: endpoint.port })
+      socket.on('connect', () => socket.write(JSON.stringify({ ...request, token: endpoint.token }) + '\n'))
+    } else {
+      socket = createConnection(socketPath)
+      socket.on('connect', () => socket.write(JSON.stringify(request) + '\n'))
+    }
     let buffer = ''
     socket.setEncoding('utf8')
-    socket.on('connect', () => socket.write(JSON.stringify(request) + '\n'))
     socket.on('data', (chunk) => { buffer += chunk })
     socket.on('end', () => {
       try { resolve(JSON.parse(buffer)) } catch (error) { reject(error) }
@@ -42,11 +61,42 @@ function call(socketPath, request) {
   })
 }
 
+function sendRaw(socketPath, text) {
+  return new Promise((resolve, reject) => {
+    if (IS_WINDOWS) { reject(new Error('raw requests are only used on POSIX')); return }
+    const socket = createConnection(socketPath)
+    let buffer = ''
+    socket.setEncoding('utf8')
+    socket.on('connect', () => socket.write(text))
+    socket.on('data', (chunk) => { buffer += chunk })
+    socket.on('end', () => {
+      try { resolve(JSON.parse(buffer)) } catch (error) { reject(error) }
+    })
+    socket.on('error', reject)
+  })
+}
+
+function runToExit(args, env = {}) {
+  return new Promise((resolve) => {
+    let output = ''
+    const child = spawn(PYTHON, args, {
+      cwd: work,
+      env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1', PYTHONUNBUFFERED: '1', ...env },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    child.stdout.on('data', (chunk) => { output += chunk })
+    child.stderr.on('data', (chunk) => { output += chunk })
+    child.once('error', (error) => { resolve({ code: null, output: `${output}spawn error: ${error.message}` }) })
+    child.once('close', (code) => { resolve({ code, output }) })
+  })
+}
+
 async function waitForSocket(socketPath, isDead, logs) {
   const deadline = Date.now() + 30_000
   while (Date.now() < deadline) {
     if (isDead()) throw new Error(`runtime exited early: ${logs()}`)
-    if (existsSync(socketPath)) {
+    const present = IS_WINDOWS ? readEndpoint(socketPath) !== null : existsSync(socketPath)
+    if (present) {
       try {
         await call(socketPath, { op: 'tasks' })
         return
@@ -57,11 +107,12 @@ async function waitForSocket(socketPath, isDead, logs) {
   throw new Error(`runtime did not listen on ${socketPath}: ${logs()}`)
 }
 
-async function startRuntime(name, flags, env = {}) {
+async function startRuntime(name, flags, env = {}, options = {}) {
   const dir = join(work, name)
   mkdirSync(dir, { recursive: true })
-  const socketPath = join(dir, 'sock')
+  const socketPath = join(dir, IS_WINDOWS ? 'control.json' : 'sock')
   const eventsPath = join(dir, 'events.ndjson')
+  if (options.stale) writeFileSync(socketPath, IS_WINDOWS ? '{}' : 'stale socket')
   let output = ''
   let dead = null
   const child = spawn(PYTHON, [SCRIPT, '--socket', socketPath, ...flags], {
@@ -100,7 +151,7 @@ function events(path) {
 
 try {
   // 1. Drive mode with confirmations off: real Freefall planning + gate + recorded input.
-  const off = await startRuntime('off', ['--allow-drive', '--confirmations', 'off'])
+  const off = await startRuntime('off', ['--allow-drive', '--confirmations', 'off'], {}, { stale: true })
   try {
     const observed = await call(off.socketPath, { op: 'observe' })
     const jpeg = observed.value ? Buffer.from(observed.value.jpeg, 'base64') : Buffer.alloc(0)
@@ -146,10 +197,23 @@ try {
     const simulated = await call(off.socketPath, { op: 'act', lines: ['click 10 20'] })
     check(simulated.value?.[0] === 'click 10 20 (ok, simulated)', 'dry-run plans without injecting')
     check(events(off.eventsPath).length === beforeDry, 'dry-run posts no input events')
+
+    const missingOp = await call(off.socketPath, {})
+    check(typeof missingOp.error === 'string', 'a request without op is rejected with an error reply')
+    const unknownOp = await call(off.socketPath, { op: 'no_such_op' })
+    check(typeof unknownOp.error === 'string', 'an unknown op returns an error reply')
+    if (!IS_WINDOWS) {
+      const malformed = await sendRaw(off.socketPath, 'not json\n')
+      check(typeof malformed.error === 'string', 'malformed JSON returns an error reply')
+    }
   } finally {
     await off.stop()
   }
-  check(!existsSync(off.socketPath), 'stopping the runtime removes its control socket')
+  if (IS_WINDOWS) {
+    console.log('skip stopping the runtime removes its control socket on Windows (the supervisor unlinks it)')
+  } else {
+    check(!existsSync(off.socketPath), 'stopping the runtime removes its control socket')
+  }
 
   // 2. Confirmations on: confirm-required lines are denied immediately (no interactive prompt).
   const on = await startRuntime('on', ['--allow-drive', '--confirmations', 'on'])
@@ -180,11 +244,24 @@ try {
   } finally {
     await locked.stop()
   }
+
+  // 4. Startup error paths exit with a clear status instead of hanging.
+  const badFrame = await runToExit([SCRIPT, '--socket', join(work, 'bad-frame.sock')], {
+    OCEANDIVE_RUNTIME_FAKE_FRAME: join(work, 'missing-frame.jpg'),
+  })
+  check(badFrame.code === 78 && badFrame.output.includes('cannot read OCEANDIVE_RUNTIME_FAKE_FRAME'),
+    'an unreadable fake frame exits with config error code 78')
+  const noDeps = await runToExit(['-S', SCRIPT, '--socket', join(work, 'no-deps.sock')])
+  check(noDeps.code === 78 && noDeps.output.includes('missing Python module')
+    && noDeps.output.includes('requirements-runtime.txt'),
+  'missing runtime dependencies exit with config error code 78')
+  const noSocket = await runToExit([SCRIPT])
+  check(noSocket.code === 2 && noSocket.output.includes('--socket'), 'a missing --socket argument is rejected')
 } catch (error) {
   failures.push(error instanceof Error ? error.stack ?? error.message : String(error))
   console.error(error)
 } finally {
-  rmSync(work, { recursive: true, force: true })
+  rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 }
 
 if (failures.length > 0) {

@@ -86,6 +86,8 @@ export interface BundledRuntimeOptions {
   decider?: string
   /** Platform override for tests; defaults to process.platform. */
   platform?: NodeJS.Platform
+  /** How long to wait for the control endpoint after spawning; defaults to 30 seconds. */
+  readyTimeoutMs?: number
   /** Package root override for tests; defaults to this package's root. */
   packageRoot?: string
   /** Extra environment for the child; merged over process.env. */
@@ -308,7 +310,7 @@ export class BundledRuntime {
         this.child = undefined
       }
     })
-    await this.waitReady(child, READY_TIMEOUT_MS)
+    await this.waitReady(child, this.options.readyTimeoutMs ?? READY_TIMEOUT_MS)
     this.ready = true
   }
 

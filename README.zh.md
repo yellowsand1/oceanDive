@@ -209,9 +209,9 @@ circle X Y R | arrow X1 Y1 X2 Y2 | highlight X Y W H | box ... | label ... | car
 - **声明兼容**：`engines.dsh: >=0.2.2-rc.1 <0.4.0-0`；对 `@deepseek-ai/dsh-{tools,skill,llm,attachment,util-values}` 的 peer 范围覆盖 `>=0.2.2-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0`；`@deepseek-ai/cordis ^4.1.0`、`@deepseek-ai/schemastery ^3.19.0`。`dsh.compatibility` 列出 `0.2.2-rc.1` 与 `0.3.0-rc.2`。
 - **本环境实际验证（dsh 0.2.2-rc.1，Node 24.14）**：分别从本地检出和 `pnpm pack` 生成的 tarball 用 `dsh plugin add` 把 bundle 装进临时 profile，`--dump-config` 中可见该层；启动 web profile 并挂载探针插件，确认 `ctx.oceandive`、11 个工具与 `oceandive` 运行时 Skill 均已注册；探针通过 dsh 真实工具执行器（参数校验、规范输出校验、内容渲染）分别对假控制服务器和插件内置运行时（静态帧 + 录制型输入后端、`runtime.allowDrive: true`、关闭确认）执行工具，覆盖录制到的指针/键盘事件与即时任务流程。默认托管 venv 的 bootstrap 也在本机用真实 Python 3.11 跑通过一次（pip 安装到 `runtime.dir/venv`）。
 - **dsh 0.3.0-rc.2**：本插件用到的 API（`defineTool`、`ToolDefinition.output`、`SkillRegistration`、`AttachmentStore.saveImage`、Cordis `Service`/`Context`）已对照 0.3.0-rc.2 源码检查，但未实际启动该版本。
-- **内置运行时**：Freefall 0.2.0 的 Python 源码附带在 `vendor/freefall/` 下，由 `python/oceandive_runtime.py` 启动。自动化测试使用静态帧截屏器与录制型输入后端，覆盖 observe、act（dry-run 与 drive 的规划、闸门与事件录制）、decide、即时 run_task、任务、模式、确认与 drive 资产。macOS 上验证过内置运行时通过真实 ScreenCaptureKit 截屏；真实操作系统输入注入（Quartz/Win32）未由自动化测试触发（只录制事件），也未在 Windows 上启动过。
+- **内置运行时**：Freefall 0.2.0 的 Python 源码附带在 `vendor/freefall/` 下，由 `python/oceandive_runtime.py` 启动。自动化测试使用静态帧截屏器与录制型输入后端，覆盖 observe、act（dry-run 与 drive 的规划、闸门与事件录制）、协议错误、陈旧端点、启动错误退出码、decide、即时 run_task、任务、模式、确认与 drive 授权；supervisor 单元测试覆盖托管 venv 的 bootstrap 与失败、依赖戳失效重装、启动超时、并发启动以及 win32 回环 token 端点。CI 在 Ubuntu、macOS 与 Windows 上运行运行时冒烟测试。macOS 上验证过内置运行时通过真实 ScreenCaptureKit 截屏；真实操作系统输入注入（Quartz/Win32）未由自动化测试触发（只录制事件）。
 - **外部 brain**：通信协议取自 Freefall 0.2.0 的 `mcp/__init__.py`（`Bridge`）与 `server/session.py`（`Session.call`）；测试用说同一协议的假 unix socket 服务器与带 token 的回环服务器覆盖了 `{offline: true}`、`{error: ...}`、畸形响应、超时与中止。没有可用的真实 Freefall 应用。
-- **Windows**：endpoint 文件 + token 路径与 TCP 传输已实现，并用假回环服务器测试（在 macOS 上以 `platform: 'win32'` 运行）；未在真实 Windows 主机上运行。
+- **Windows**：endpoint 文件 + token 路径与 TCP 传输已实现，并用假回环服务器做单元测试（在 macOS 上以 `platform: 'win32'` 运行）；随包附带的 Python 运行时冒烟测试在 CI 的真实 Windows runner 上运行；dsh 插件本身尚未在 Windows 主机上启动验证。
 
 ## 开发
 
@@ -249,7 +249,11 @@ DSH_HOME=/tmp/dsh-it dsh plugin --profile it add .
 DSH_HOME=/tmp/dsh-it node scripts/dsh-integration.mjs it
 ```
 
-该脚本会用指向假控制 socket 的 patch 启动 `dsh --profile it --no-open --port 0`，并挂载 `tests/dsh/probe.mjs`，通过 `ctx.tools.execute`（含真实附件服务）执行每个 `oceandive_*` 工具并断言结果。
+该脚本会用指向假控制 socket 的 patch 启动 `dsh --profile it --no-open --port 0`，并挂载 `tests/dsh/probe.mjs`，通过 `ctx.tools.execute`（含真实附件服务）执行每个 `oceandive_*` 工具并断言结果。加 `--bundled` 则改为让插件启动内置运行时（静态帧 + 录制型输入后端）并挂载 `tests/dsh/probe-bundled.mjs`；再加 `--bootstrap` 从零走一遍托管 venv 的 bootstrap（此时 `OCEANDIVE_PYTHON` 只需指向 Python 3.11+ 解释器）：
+
+```sh
+OCEANDIVE_PYTHON=python3 DSH_HOME=/tmp/dsh-it node scripts/dsh-integration.mjs it --bundled --bootstrap
+```
 
 源码布局：
 
@@ -277,11 +281,11 @@ DSH_HOME=/tmp/dsh-it node scripts/dsh-integration.mjs it
 `.github/workflows/ci.yml` 在推送到 `main`、pull request 以及手动触发时运行：
 
 - **test** — 在 Node 22.19.0 与 Node 24.x 上执行 `pnpm install --frozen-lockfile`、`pnpm run typecheck` 与 `pnpm test`；
-- **oracle** — 用固定提交的 Freefall 0.2.0 重新生成 `tests/fixtures/oracle.json`，若与已提交的夹具不一致则失败；
-- **runtime** — 在 Python 3.11 上安装 `vendor/freefall/requirements-runtime.txt` 并对内置运行时运行 `scripts/runtime-smoke.mjs`（静态帧截屏 + 录制输入）；
-- **package** — 运行 `pnpm pack` 并核对 tarball 文件清单（含 `python/` 与 `vendor/freefall/` 源码），把 tarball 与本地检出分别安装到全新的 dsh 0.2.2-rc.1 profile 并校验合成配置中的 `# == oceanDive` 与 `id: oceandive` 行，再用探针插件与假 brain Unix socket 启动 web profile，通过真实的 `ctx.tools.execute` 执行全部 11 个工具（并检查图片附件与参数校验拒绝）；随后用插件内置的 Freefall Python 运行时（静态帧 + 录制型输入后端）重复一次，检查录制事件与即时任务流程。
+- **oracle** — 拉取固定提交的 Freefall 0.2.0，校验 `vendor/freefall/src/freefall` 与上游完全一致，再重新生成 `tests/fixtures/oracle.json`，若与已提交的夹具不一致则失败；
+- **runtime** — 在 Ubuntu、macOS 与 Windows 上用 Python 3.11 安装 `vendor/freefall/requirements-runtime.txt`，并对内置运行时运行 `scripts/runtime-smoke.mjs`（静态帧截屏 + 录制输入）；
+- **package** — 运行 `pnpm pack` 并核对 tarball 文件清单（含 `python/` 与 `vendor/freefall/` 源码、不得含 Python 字节码缓存），把 tarball 与本地检出分别安装到全新的 dsh 0.2.2-rc.1 profile 并校验合成配置中的 `# == oceanDive` 与 `id: oceandive` 行，再用探针插件与假 brain Unix socket 启动 web profile，通过真实的 `ctx.tools.execute` 执行全部 11 个工具（并检查图片附件与参数校验拒绝）；随后用插件内置的 Freefall Python 运行时（静态帧 + 录制型输入后端）重复一次，检查录制事件与即时任务流程，分别覆盖预装解释器与插件托管 venv 的 bootstrap 两条路径。
 
-`.github/workflows/release.yml` 在推送 `v*` 标签时触发（也可在 **Actions → Release → Run workflow** 中指定已有标签手动运行）：校验标签与 `package.json` 版本一致，运行类型检查与测试，打包 `oceanDive-<version>.tgz` 及对应的 SHA-256 校验文件，并把两者附到 GitHub Release。由于 npm 不接受新建包使用大小写混合的包名 `oceanDive`，暂未自动化 npm 发布。`.github/dependabot.yml` 每周检查 GitHub Actions 与 pnpm 依赖更新。
+`.github/workflows/release.yml` 在推送 `v*` 标签时触发（也可在 **Actions → Release → Run workflow** 中指定已有标签手动运行）：校验标签与 `package.json` 版本一致，运行类型检查、测试与内置运行时冒烟测试，校验 tarball 含运行时文件且不含 Python 字节码缓存，再打包 `oceanDive-<version>.tgz` 及对应的 SHA-256 校验文件，并把两者附到 GitHub Release。由于 npm 不接受新建包使用大小写混合的包名 `oceanDive`，暂未自动化 npm 发布。`.github/dependabot.yml` 每周检查 GitHub Actions 与 pnpm 依赖更新。
 
 ## 限制
 

@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Expanded bundled-runtime coverage: unit tests for venv/bootstrap failures, requirements stamp invalidation,
+  startup timeout, concurrent `ensureStarted`, the win32 loopback-token endpoint and runtime startup errors surfaced
+  through the service; runtime smoke tests for protocol errors, stale endpoints, startup exit codes and Windows
+  endpoint handling; the dsh integration driver can exercise the managed-venv bootstrap with `--bootstrap`.
+- CI runs the bundled runtime smoke on Ubuntu, macOS and Windows, verifies the vendored Freefall source matches the
+  pinned upstream commit, and drives the bundled runtime inside dsh both with a preinstalled interpreter and with the
+  plugin-managed bootstrap. The Release workflow now runs the runtime smoke and verifies runtime files (and no Python
+  bytecode caches) in the tarball before publishing.
+
 ## 0.2.0 (2026-12-16)
 
 - **Bundled Freefall runtime (default)**: Freefall 0.2.0's Python brain source is vendored unmodified under

@@ -5,13 +5,15 @@
  * Usage:
  *   DSH_HOME=<temp home> dsh --profile <name> --from-default-profile web --dump-config
  *   DSH_HOME=<temp home> dsh plugin --profile <name> add <this checkout or tarball>
- *   DSH_HOME=<temp home> node scripts/dsh-integration.mjs <name> [--bundled]
+ *   DSH_HOME=<temp home> node scripts/dsh-integration.mjs <name> [--bundled [--bootstrap]]
  *
  * Without --bundled the driver points oceanDive at a fake control socket and
  * mounts tests/dsh/probe.mjs. With --bundled it lets the plugin start its own
  * vendored Freefall Python runtime (using a still frame and recording input
  * backend) and mounts tests/dsh/probe-bundled.mjs; OCEANDIVE_PYTHON must name
- * an interpreter with vendor/freefall/requirements-runtime.txt installed. Both
+ * an interpreter with vendor/freefall/requirements-runtime.txt installed, or a
+ * Python 3.11+ interpreter when --bootstrap is also passed (the plugin then
+ * creates its managed venv and installs the pinned requirements itself). Both
  * probes execute the tools through the real ctx.tools.execute pipeline; this
  * script asserts on their JSON report and exits nonzero on any mismatch.
  */
@@ -24,12 +26,17 @@ import { fileURLToPath } from 'node:url'
 const REPO = resolve(fileURLToPath(new URL('.', import.meta.url)), '..')
 const profile = process.argv[2]
 const bundled = process.argv.includes('--bundled')
+const bootstrap = process.argv.includes('--bootstrap')
 if (!profile) {
-  console.error('usage: DSH_HOME=<temp home> node scripts/dsh-integration.mjs <dsh-profile> [--bundled]')
+  console.error('usage: DSH_HOME=<temp home> node scripts/dsh-integration.mjs <dsh-profile> [--bundled [--bootstrap]]')
+  process.exit(2)
+}
+if (bootstrap && !bundled) {
+  console.error('--bootstrap requires --bundled')
   process.exit(2)
 }
 if (bundled && !process.env.OCEANDIVE_PYTHON) {
-  console.error('--bundled requires OCEANDIVE_PYTHON (an interpreter with vendor/freefall/requirements-runtime.txt installed)')
+  console.error('--bundled requires OCEANDIVE_PYTHON (an interpreter with vendor/freefall/requirements-runtime.txt installed, or Python 3.11+ with --bootstrap)')
   process.exit(2)
 }
 if (!process.env.DSH_HOME) {
@@ -58,10 +65,10 @@ if (bundled) {
     '      backend: bundled',
     `      python: ${JSON.stringify(process.env.OCEANDIVE_PYTHON)}`,
     `      dir: ${JSON.stringify(join(work, 'runtime'))}`,
-    '      bootstrap: false',
     '      allowDrive: true',
     '      confirmations: false',
     '      decider: local',
+    `      bootstrap: ${bootstrap ? 'true' : 'false'}`,
     '- insert:',
     '    - id: oceandive-integration-probe',
     `      name: ${JSON.stringify(probePath)}`,
@@ -281,5 +288,6 @@ if (failures.length > 0) {
   console.error(output.slice(-4000))
   finish(1)
 }
-console.log(`Integration check passed (${bundled ? 'bundled runtime' : 'fake control socket'}): ${EXPECTED_TOOLS.length} tools and the oceandive runtime Skill work inside dsh profile "${profile}".`)
+const mode = bundled ? `bundled runtime${bootstrap ? ' (bootstrap)' : ''}` : 'fake control socket'
+console.log(`Integration check passed (${mode}): ${EXPECTED_TOOLS.length} tools and the oceandive runtime Skill work inside dsh profile "${profile}".`)
 finish(0)

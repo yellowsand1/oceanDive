@@ -75,6 +75,9 @@ jobs:
           git -C refs/freefall fetch --depth 1 origin 49a36d7b450b8f146618f6f240d7ba27dfef876b
           git -C refs/freefall checkout -q FETCH_HEAD
 
+      - name: Verify the vendored Freefall source matches the pinned commit
+        run: diff -r --exclude='__pycache__' refs/freefall/src/freefall vendor/freefall/src/freefall
+
       - name: Regenerate the differential fixture
         run: python3 scripts/oracle.py
 
@@ -82,9 +85,19 @@ jobs:
         run: git diff --exit-code -- tests/fixtures/oracle.json
 
   runtime:
-    name: Bundled runtime smoke
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    name: Bundled runtime smoke (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python: python3
+          - os: macos-latest
+            python: python3
+          - os: windows-latest
+            python: python
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -97,11 +110,11 @@ jobs:
           cache-dependency-path: vendor/freefall/requirements-runtime.txt
 
       - name: Install vendored runtime requirements
-        run: python3 -m pip install --disable-pip-version-check -r vendor/freefall/requirements-runtime.txt
+        run: ${{ matrix.python }} -m pip install --disable-pip-version-check -r vendor/freefall/requirements-runtime.txt
 
       - name: Run bundled runtime smoke test
         env:
-          OCEANDIVE_PYTHON: python3
+          OCEANDIVE_PYTHON: ${{ matrix.python }}
         run: node scripts/runtime-smoke.mjs
 
   package:
@@ -209,3 +222,10 @@ jobs:
           DSH_TELEMETRY_DISABLED: '1'
           OCEANDIVE_PYTHON: python3
         run: node scripts/dsh-integration.mjs integration --bundled
+
+      - name: Exercise the default runtime bootstrap inside dsh
+        env:
+          DSH_HOME: ${{ runner.temp }}/dsh-home
+          DSH_TELEMETRY_DISABLED: '1'
+          OCEANDIVE_PYTHON: python3
+        run: node scripts/dsh-integration.mjs integration --bundled --bootstrap

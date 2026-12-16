@@ -296,16 +296,19 @@ reason) and `oceandive_instant` never produces them.
   against the 0.3.0-rc.2 source tree, but that release was not booted here.
 - **Bundled runtime**: Freefall 0.2.0's Python source is vendored under `vendor/freefall/` and started by
   `python/oceandive_runtime.py`. Automated tests use a still capturer and a recording input backend and cover observe,
-  act (dry-run and drive planning, gate and recorded events), decide, instant run_task, tasks, modes, confirmations and
-  drive consent. Real ScreenCaptureKit capture through the bundled runtime was verified on macOS; real OS input
-  injection through Quartz/Win32 was not exercised by automated tests (events were recorded instead), and Windows was
-  not booted.
+  act (dry-run and drive planning, gate and recorded events), protocol errors, stale endpoints, startup exit codes,
+  decide, instant run_task, tasks, modes, confirmations and drive consent; supervisor unit tests cover managed-venv
+  bootstrap and failures, requirements stamp invalidation, startup timeout, concurrent startup and the win32
+  loopback-token endpoint. CI runs the runtime smoke on Ubuntu, macOS and Windows. Real ScreenCaptureKit capture
+  through the bundled runtime was verified on macOS; real OS input injection through Quartz/Win32 was not exercised by
+  automated tests (events were recorded instead).
 - **External brain**: the control protocol is taken from Freefall 0.2.0's `mcp/__init__.py` (`Bridge`) and
   `server/session.py` (`Session.call`), and tests drive fake unix-socket and loopback-token servers that speak that
   protocol, including `{offline: true}`, `{error: ...}`, malformed replies, timeouts and aborts. No live Freefall app
   was available.
-- **Windows**: the endpoint-file + token path and TCP transport are implemented and tested with a fake loopback
-  server (running on macOS with `platform: 'win32'`); not run on a real Windows host.
+- **Windows**: the endpoint-file + token path and TCP transport are implemented and unit-tested with a fake loopback
+  server (on macOS with `platform: 'win32'`); the vendored Python runtime smoke runs on a real Windows runner in CI.
+  The dsh plugin itself has not been booted on a Windows host.
 
 ## Development
 
@@ -353,7 +356,13 @@ DSH_HOME=/tmp/dsh-it node scripts/dsh-integration.mjs it
 
 It boots `dsh --profile it --no-open --port 0` with a patch that points oceanDive at a fake control socket and mounts
 `tests/dsh/probe.mjs`, which executes every `oceandive_*` tool through `ctx.tools.execute` (including the real
-attachments service) and asserts the results.
+attachments service) and asserts the results. With `--bundled` it instead lets the plugin start its vendored runtime
+(still frame + recording input backend) and mounts `tests/dsh/probe-bundled.mjs`; add `--bootstrap` to exercise the
+managed-venv bootstrap from scratch (`OCEANDIVE_PYTHON` must then point at a Python 3.11+ interpreter):
+
+```sh
+OCEANDIVE_PYTHON=python3 DSH_HOME=/tmp/dsh-it node scripts/dsh-integration.mjs it --bundled --bootstrap
+```
 
 Source layout:
 
@@ -381,22 +390,24 @@ Source layout:
 `.github/workflows/ci.yml` runs on pushes to `main`, pull requests and manual dispatches:
 
 - **test** — `pnpm install --frozen-lockfile`, `pnpm run typecheck` and `pnpm test` on Node 22.19.0 and 24.x;
-- **oracle** — regenerates `tests/fixtures/oracle.json` from Freefall 0.2.0 at a pinned commit and fails if the
-  committed fixture has drifted;
-- **runtime** — installs `vendor/freefall/requirements-runtime.txt` on Python 3.11 and runs `scripts/runtime-smoke.mjs`
-  against the vendored runtime (still-frame capture + recorded input);
-- **package** — runs `pnpm pack`, checks the tarball file list (including `python/` and `vendor/freefall/` sources),
-  installs both the tarball and the checkout into fresh dsh 0.2.2-rc.1 profiles to verify the composed
-  `# == oceanDive` / `id: oceandive` row, then boots a web profile with a probe plugin and a fake brain Unix socket and
-  drives all eleven tools (plus image attachment and schema rejection checks) through the real `ctx.tools.execute`; it
-  then repeats the run with the plugin's bundled Freefall Python runtime (still frame + recording input backend) and
-  checks recorded events and the instant task flow.
+- **oracle** — fetches Freefall 0.2.0 at the pinned commit, verifies `vendor/freefall/src/freefall` is identical to
+  upstream, regenerates `tests/fixtures/oracle.json` and fails if the committed fixture has drifted;
+- **runtime** — on Ubuntu, macOS and Windows with Python 3.11, installs `vendor/freefall/requirements-runtime.txt` and
+  runs `scripts/runtime-smoke.mjs` against the vendored runtime (still-frame capture + recorded input);
+- **package** — runs `pnpm pack`, checks the tarball file list (including `python/` and `vendor/freefall/` sources, no
+  Python bytecode caches), installs both the tarball and the checkout into fresh dsh 0.2.2-rc.1 profiles to verify the
+  composed `# == oceanDive` / `id: oceandive` row, then boots a web profile with a probe plugin and a fake brain Unix
+  socket and drives all eleven tools (plus image attachment and schema rejection checks) through the real
+  `ctx.tools.execute`; it then repeats the run with the plugin's bundled Freefall Python runtime (still frame +
+  recording input backend, checking recorded events and the instant task flow), once with a preinstalled interpreter
+  and once with the plugin-managed venv bootstrap.
 
 `.github/workflows/release.yml` runs on `v*` tag pushes (or manually with an existing tag from
-**Actions → Release → Run workflow**): it checks that the tag matches `package.json`, runs the type checks and tests,
-packs `oceanDive-<version>.tgz` with a SHA-256 checksum, and attaches both to the GitHub Release. npm publishing is
-not automated because npm rejects the mixed-case name `oceanDive` for new packages. `.github/dependabot.yml` keeps
-the GitHub Actions and pnpm dependencies updated weekly.
+**Actions → Release → Run workflow**): it checks that the tag matches `package.json`, runs the type checks, tests and
+the bundled runtime smoke, verifies the tarball contains the runtime files (and no Python bytecode caches), packs
+`oceanDive-<version>.tgz` with a SHA-256 checksum, and attaches both to the GitHub Release. npm publishing is not
+automated because npm rejects the mixed-case name `oceanDive` for new packages. `.github/dependabot.yml` keeps the
+GitHub Actions and pnpm dependencies updated weekly.
 
 ## Limitations
 

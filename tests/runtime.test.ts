@@ -1,13 +1,13 @@
 import { Context } from '@deepseek-ai/cordis'
 import type { SkillRegistration, SkillRegistry } from '@deepseek-ai/dsh-skill'
 import type { ToolDefinition, ToolsService } from '@deepseek-ai/dsh-tools'
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import OceanDiveService, {
-  BundledRuntime, OceanDiveClient, OceanDiveRuntimeError, type OceanDiveConfig,
+  BundledRuntime, OceanDiveClient, OceanDiveRuntimeError, bundledEndpointPath, type OceanDiveConfig,
 } from '../src/index.ts'
 
 const FRAME = fileURLToPath(new URL('./fixtures/frame-1280x800.jpg', import.meta.url))
@@ -24,6 +24,7 @@ if (args[0] === '-c') {
   process.exit(0)
 }
 if (args[0] === '-m' && args[1] === 'venv') {
+  if (process.env.OCEANDIVE_FAKE_VENV_FAIL) { console.error('fake venv failure'); process.exit(1) }
   const dir = args[2]
   fs.mkdirSync(path.join(dir, 'bin'), { recursive: true })
   const target = path.join(dir, 'bin', 'python')
@@ -41,37 +42,71 @@ const sockIdx = args.indexOf('--socket')
 const socketPath = sockIdx >= 0 ? args[sockIdx + 1] : null
 const framePath = process.env.OCEANDIVE_FAKE_PY_FRAME
 const jpeg = framePath ? fs.readFileSync(framePath).toString('base64') : ''
-try { fs.unlinkSync(socketPath) } catch {}
 const task = { task_id: 1, title: 'T', state: 'active', notes: [], origin: 'user' }
-const server = net.createServer((socket) => {
-  let buf = ''
-  socket.setEncoding('utf8')
-  socket.on('data', (chunk) => {
-    buf += chunk
-    const nl = buf.indexOf('\\n')
-    if (nl < 0) return
-    const req = JSON.parse(buf.slice(0, nl))
-    let reply
-    if (req.op === 'observe') reply = { value: { jpeg, seq: 4, label: 'Listening', mode: 'dry-run', tasks: [] } }
-    else if (req.op === 'act') reply = { value: req.lines.map((line) => line + ' (ok)') }
-    else if (req.op === 'set_mode') reply = { value: { mode: req.mode } }
-    else if (req.op === 'tasks') reply = { value: [task] }
-    else if (req.op === 'stop') reply = { value: { stopped: true } }
-    else reply = { error: 'unknown operation' }
-    log('op ' + req.op)
-    socket.end(JSON.stringify(reply) + '\\n')
-  })
-})
-server.listen(socketPath, () => log('listening'))
-const shutdown = () => {
-  try { fs.unlinkSync(socketPath) } catch {}
-  server.close(() => process.exit(0))
-  setTimeout(() => process.exit(0), 300).unref()
+const respond = (req) => {
+  let reply
+  if (req.op === 'observe') reply = { value: { jpeg, seq: 4, label: 'Listening', mode: 'dry-run', tasks: [] } }
+  else if (req.op === 'act') reply = { value: req.lines.map((line) => line + ' (ok)') }
+  else if (req.op === 'set_mode') reply = { value: { mode: req.mode } }
+  else if (req.op === 'tasks') reply = { value: [task] }
+  else if (req.op === 'stop') reply = { value: { stopped: true } }
+  else reply = { error: 'unknown operation' }
+  log('op ' + req.op)
+  return reply
 }
-process.on('SIGTERM', shutdown)
-process.on('SIGINT', shutdown)
+if (process.env.OCEANDIVE_FAKE_PY_NO_LISTEN) {
+  log('nolisten')
+  setInterval(() => {}, 1000)
+} else if (process.env.OCEANDIVE_FAKE_PY_WIN) {
+  try { fs.unlinkSync(socketPath) } catch {}
+  const token = 'fake-token'
+  const server = net.createServer((socket) => {
+    let buf = ''
+    socket.setEncoding('utf8')
+    socket.on('data', (chunk) => {
+      buf += chunk
+      const nl = buf.indexOf('\\n')
+      if (nl < 0) return
+      const req = JSON.parse(buf.slice(0, nl))
+      if (req.token !== token) { socket.end(JSON.stringify({ error: 'unauthorized' }) + '\\n'); return }
+      delete req.token
+      socket.end(JSON.stringify(respond(req)) + '\\n')
+    })
+  })
+  server.listen(0, '127.0.0.1', () => {
+    fs.writeFileSync(socketPath, JSON.stringify({ port: server.address().port, token }))
+    log('listening')
+  })
+  const shutdown = () => {
+    try { fs.unlinkSync(socketPath) } catch {}
+    server.close(() => process.exit(0))
+    setTimeout(() => process.exit(0), 300).unref()
+  }
+  process.on('SIGTERM', shutdown)
+  process.on('SIGINT', shutdown)
+} else {
+  try { fs.unlinkSync(socketPath) } catch {}
+  const server = net.createServer((socket) => {
+    let buf = ''
+    socket.setEncoding('utf8')
+    socket.on('data', (chunk) => {
+      buf += chunk
+      const nl = buf.indexOf('\\n')
+      if (nl < 0) return
+      const req = JSON.parse(buf.slice(0, nl))
+      socket.end(JSON.stringify(respond(req)) + '\\n')
+    })
+  })
+  server.listen(socketPath, () => log('listening'))
+  const shutdown = () => {
+    try { fs.unlinkSync(socketPath) } catch {}
+    server.close(() => process.exit(0))
+    setTimeout(() => process.exit(0), 300).unref()
+  }
+  process.on('SIGTERM', shutdown)
+  process.on('SIGINT', shutdown)
+}
 `
-
 const cleanups: (() => Promise<void> | void)[] = []
 afterEach(async () => {
   while (cleanups.length > 0) await cleanups.pop()!()
@@ -206,6 +241,133 @@ describe('BundledRuntime', () => {
   })
 })
 
+  it('uses platform-specific control endpoint names', () => {
+    expect(bundledEndpointPath('/tmp/rt', 'linux')).toBe('/tmp/rt/control.sock')
+    expect(bundledEndpointPath('/tmp/rt', 'darwin')).toBe('/tmp/rt/control.sock')
+    expect(bundledEndpointPath('C:\\rt', 'win32')).toMatch(/control\.json$/)
+  })
+
+  it('fails clearly when the vendored runtime files are missing', async () => {
+    const work = tempDir()
+    const root = join(work, 'broken-package')
+    mkdirSync(join(root, 'python'), { recursive: true })
+    const runtime = new BundledRuntime({
+      dir: join(work, 'runtime'),
+      python: fakePython(),
+      bootstrap: false,
+      allowDrive: false,
+      confirmations: true,
+      packageRoot: root,
+      env: runtimeEnv(work),
+    })
+    const error = await runtime.ensureStarted().catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(OceanDiveRuntimeError)
+    expect((error as Error).message).toMatch(/bundled runtime files are missing from this installation/)
+    await runtime.stop()
+  })
+
+  it('reports a failed virtual environment creation', async () => {
+    const work = tempDir()
+    const runtime = new BundledRuntime({
+      dir: join(work, 'runtime'),
+      python: fakePython(),
+      bootstrap: true,
+      allowDrive: false,
+      confirmations: true,
+      env: runtimeEnv(work, { OCEANDIVE_FAKE_VENV_FAIL: '1' }),
+    })
+    const error = await runtime.ensureStarted().catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(OceanDiveRuntimeError)
+    expect((error as Error).message).toMatch(/could not create the oceanDive runtime virtual environment/)
+    expect((error as Error).message).toMatch(/fake venv failure/)
+    await runtime.stop()
+  })
+
+  it('reinstalls dependencies when the requirements file changes', async () => {
+    const work = tempDir()
+    const root = join(work, 'package')
+    mkdirSync(join(root, 'python'), { recursive: true })
+    mkdirSync(join(root, 'vendor', 'freefall', 'src'), { recursive: true })
+    writeFileSync(join(root, 'python', 'oceandive_runtime.py'), '# placeholder\n')
+    const requirements = join(root, 'vendor', 'freefall', 'requirements-runtime.txt')
+    writeFileSync(requirements, 'pkg==1\n')
+    const runtime = new BundledRuntime({
+      dir: join(work, 'runtime'),
+      python: fakePython(),
+      bootstrap: true,
+      allowDrive: false,
+      confirmations: true,
+      packageRoot: root,
+      env: runtimeEnv(work),
+    })
+    await runtime.ensureStarted()
+    await runtime.stop()
+    writeFileSync(requirements, 'pkg==2\n')
+    await runtime.ensureStarted()
+    await runtime.stop()
+    const logText = readFileSync(join(work, 'fake-python.log'), 'utf8')
+    expect(logText.match(/pip install/g)).toHaveLength(2)
+  })
+
+  it('times out when the runtime does not listen', async () => {
+    const work = tempDir()
+    const runtime = new BundledRuntime({
+      dir: join(work, 'runtime'),
+      python: fakePython(),
+      bootstrap: false,
+      allowDrive: false,
+      confirmations: true,
+      readyTimeoutMs: 300,
+      env: runtimeEnv(work, { OCEANDIVE_FAKE_PY_NO_LISTEN: '1' }),
+    })
+    const started = Date.now()
+    const error = await runtime.ensureStarted().catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(OceanDiveRuntimeError)
+    expect((error as Error).message).toMatch(/did not start within 300 ms/)
+    expect(Date.now() - started).toBeLessThan(5000)
+    await runtime.stop()
+  })
+
+  it('shares one startup across concurrent ensureStarted calls', async () => {
+    const work = tempDir()
+    const runtime = new BundledRuntime({
+      dir: join(work, 'runtime'),
+      python: fakePython(),
+      bootstrap: false,
+      allowDrive: false,
+      confirmations: true,
+      env: runtimeEnv(work),
+    })
+    await Promise.all([runtime.ensureStarted(), runtime.ensureStarted(), runtime.ensureStarted()])
+    const logText = readFileSync(join(work, 'fake-python.log'), 'utf8')
+    expect(logText.match(/listening/g)).toHaveLength(1)
+    const startup = readFileSync(runtime.logFile, 'utf8')
+    expect(startup).toContain('--confirmations on')
+    expect(startup).not.toContain('--allow-drive')
+    await runtime.stop()
+  })
+
+  it('starts and probes the loopback-token endpoint on win32', async () => {
+    const work = tempDir()
+    const runtime = new BundledRuntime({
+      dir: join(work, 'runtime'),
+      python: fakePython(),
+      bootstrap: false,
+      allowDrive: false,
+      confirmations: true,
+      platform: 'win32',
+      env: runtimeEnv(work, { OCEANDIVE_FAKE_PY_WIN: '1' }),
+    })
+    const client = new OceanDiveClient({ socketPath: runtime.endpointPath, timeoutMs: 5000, platform: 'win32' })
+    await runtime.ensureStarted()
+    expect(runtime.endpointPath).toMatch(/control\.json$/)
+    expect(JSON.parse(readFileSync(runtime.endpointPath, 'utf8'))).toMatchObject({ token: 'fake-token' })
+    expect(await client.setMode('dry-run')).toEqual({ mode: 'dry-run' })
+    expect(await client.tasks()).toHaveLength(1)
+    await runtime.stop()
+    expect(existsSync(runtime.endpointPath)).toBe(false)
+  })
+
 describe('OceanDiveService with the bundled runtime', () => {
   it('starts the runtime with the plugin and serves online tools through it', async () => {
     const work = tempDir()
@@ -243,6 +405,29 @@ describe('OceanDiveService with the bundled runtime', () => {
     expect(frame.imageNote).toMatch(/attachments service is unavailable/)
     expect(await service.act(['click 10 20'])).toEqual(['click 10 20 (ok)'])
     expect(await service.setMode('dry-run')).toEqual({ mode: 'dry-run' })
+    const startupLog = readFileSync(join(work, 'runtime', 'runtime.log'), 'utf8')
+    expect(startupLog).toContain('--allow-drive')
+    expect(startupLog).toContain('--confirmations off')
     await new Promise((r) => setTimeout(r, 200))
+  })
+
+  it('keeps offline tools working and surfaces runtime startup failures on online tools', async () => {
+    const work = tempDir()
+    const ctx = new Context()
+    ctx.provide('tools', { register() { return () => {} } } as unknown as ToolsService)
+    ctx.provide('skills', { register() { return () => {} } } as unknown as SkillRegistry)
+    const config: OceanDiveConfig = {
+      runtime: { dir: join(work, 'runtime'), python: join(work, 'missing-python'), bootstrap: false },
+    }
+    const fiber = await ctx.plugin(OceanDiveService, config)
+    cleanups.push(() => fiber.dispose())
+    const service = ctx.get('oceandive') as OceanDiveService
+
+    const checked = await service.check({ lines: ['click 10 20'] })
+    expect(checked.counts).toMatchObject({ allow: 1 })
+    const error = await service.observe().catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(OceanDiveRuntimeError)
+    expect(error).toMatchObject({ code: 'OCEANDIVE_RUNTIME' })
+    expect((error as Error).message).toMatch(/bundled runtime|spawn/)
   })
 })

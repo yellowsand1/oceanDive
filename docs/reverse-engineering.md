@@ -272,12 +272,16 @@ timeoutMs=2500}`。`resolveConfig` 在 schema 之外再做一次范围校验，�
 - `tests/bridge.test.ts`：unix socket 与 Windows endpoint（`platform: 'win32'` + 回环 TCP 服务器校验 token）两条传输路径；离线、
   `{error}`、超时后恢复、预中止/在途中止、无响应关闭、非 JSON、形状错误、`unauthorized` 旧 endpoint、endpoint 缺失/畸形。
 - `tests/oracle.test.ts`：上述 1,440 条差分用例。
-- `tests/runtime.test.ts`：假 Python 解释器测试 `BundledRuntime` 的 venv bootstrap、依赖戳、pip 失败、Python 版本不足、
-  解释器缺失、重启复用，以及 `OceanDiveService` 在内置运行时模式下的工具调用。
+- `tests/runtime.test.ts`（13 项）：假 Python 解释器测试 `BundledRuntime` 的 venv bootstrap 与依赖戳重装、pip/venv 失败、
+  Python 版本不足、解释器缺失、启动超时、并发 `ensureStarted` 合并为一次启动、重启复用、默认安全参数（`--confirmations on`、
+  无 `--allow-drive`）、win32 回环 token 端点（`platform: 'win32'` + 假 TCP 服务器），以及 `OceanDiveService` 在内置运行时
+  模式下的工具调用和启动失败时离线工具仍可用、在线工具暴露 `OCEANDIVE_RUNTIME` 错误。
 - `scripts/runtime-smoke.mjs`：用真实 vendored 运行时（`python/oceandive_runtime.py` + `requirements-runtime.txt` 依赖）
-  在静态帧 + 录制输入后端上跑 27 项检查：`observe` 元数据/JPEG、`set_mode`、drive 下 `act` 的规划/闸门/录制事件、
-  多行与 Unicode 输入、`decide`（local）、`run_task` 即时命令与 `tasks`/`task_status`/`stop`、模式校验、confirmations
-  开启时的拒绝（`(not confirmed)`）以及未授权 `drive` 的拒绝。
+  在静态帧 + 录制输入后端上跑 33 项检查：`observe` 元数据/JPEG、陈旧端点覆盖、`set_mode`、drive 下 `act` 的规划/闸门/
+  录制事件、多行与 Unicode 输入、`decide`（local）、`run_task` 即时命令与 `tasks`/`task_status`/`stop`、模式校验、
+  confirmations 开启时的拒绝（`(not confirmed)`）与未授权 `drive` 的拒绝、缺失/未知 op 与畸形 JSON 的错误应答、
+  坏帧/缺依赖/缺 `--socket` 的启动退出码，以及停止后清理控制端点。脚本在 POSIX 使用 unix socket，在 Windows 使用
+  endpoint JSON + token 回环 TCP（CI 在 Ubuntu、macOS、Windows 上运行）。
 
 ### 6.3 真实 dsh 验证
 
@@ -299,13 +303,17 @@ timeoutMs=2500}`。`resolveConfig` 在 schema 之外再做一次范围校验，�
 6. 再用 `node scripts/dsh-integration.mjs <profile> --bundled` 启动 web profile，让插件自行启动内置 Freefall 运行时
    （静态帧 + 录制型输入后端，`runtime.allowDrive: true`、`confirmations: false`、`decider: local`、`bootstrap: false`），
    通过真实 `ctx.tools.execute` 跑通全部 11 个工具：dry-run 模拟、drive 下的 click/type 录制事件、local decide、
-   即时 `run_task`（`scroll down`）及任务状态/列表、模式切换与停止。另在本机用真实 Python 3.11 验证过默认
-   `bootstrap: true` 路径（约 9.6 秒完成 venv 创建与 pip 安装）。
+   即时 `run_task`（`scroll down`）及任务状态/列表、模式切换与停止。另用 `--bundled --bootstrap`（`bootstrap: true`，
+   本机真实 Python 3.11，约 9.6 秒完成 venv 创建与 pip 安装）验证了默认托管 venv 路径。
+7. CI（`.github/workflows/ci.yml`）运行上述全部检查：test（Node 22.19/24）、oracle（额外 `diff -r` 校验 vendored 源码与
+   固定上游提交一致）、runtime（Ubuntu/macOS/Windows 的运行时冒烟）、package（tarball 清单 + 假 socket dsh 集成 +
+   内置运行时 dsh 集成，含 `--bootstrap` 再跑一遍）。Release 工作流在发布前运行运行时冒烟并核对 tarball 含
+   `python/`、`vendor/freefall/` 与 `lib/runtime.js` 且不含 `__pycache__`/`.pyc`。
 
 限制：外部 brain 侧没有可用的真实 Freefall 应用，协议实现按 Freefall 0.2.0 的 `Bridge`/`Session.call` 1:1 复刻，
 并由假服务器测试覆盖。内置运行时在 macOS 上验证过真实 ScreenCaptureKit 截屏；自动化只使用静态帧与录制型输入后端，
-没有向系统发送真实鼠标键盘事件（Quartz/Win32 注入路径未在自动化中触发），也未在真实 Windows 主机运行。
-dsh 0.3.0-rc.2 只做了源码级 API 对照，未启动。
+没有向系统发送真实鼠标键盘事件（Quartz/Win32 注入路径未在自动化中触发）。Python 运行时冒烟在 CI 的 Windows runner
+上运行，但 dsh 插件与 TypeScript supervisor 未在真实 Windows 主机上启动验证。dsh 0.3.0-rc.2 只做了源码级 API 对照，未启动。
 
 ## 7. 安全性评估
 
@@ -348,7 +356,13 @@ probe plugin that confirmed registration and executed tools through dsh's real t
 ships and starts its own runtime: Freefall 0.2.0's Python brain source is vendored unmodified under `vendor/freefall/`
 (MIT), launched through `python/oceandive_runtime.py` on a private local control endpoint with a managed Python 3.11+
 venv bootstrapped from pinned requirements (`runtime.backend: bundled`; `external` or a `socketPath` keeps using an
-existing brain/app). A smoke test against the vendored runtime with a still frame and a recording input backend covers
-observe, act, decide, instant tasks, modes, confirmations and drive consent; real ScreenCaptureKit capture was verified
-on macOS, while real OS input injection and Windows were not exercised. It was not run against a live external Freefall
-brain/app (none available in the build environment), and dsh 0.3.0-rc.2 was checked at the API-source level only.
+existing brain/app). Runtime tests cover the supervisor (managed-venv bootstrap and failures, requirements stamp
+invalidation, startup timeout, concurrent startup, the win32 loopback-token endpoint, service startup errors) and a
+smoke test against the vendored runtime on Ubuntu, macOS and Windows uses a still frame and a recording input backend
+to cover observe, act, decide, instant tasks, modes, confirmations, drive consent, protocol errors and startup exit
+codes. CI also verifies the vendored source matches the pinned upstream commit and runs the bundled runtime inside dsh
+both with a preinstalled interpreter and with the plugin-managed bootstrap; the release workflow runs the smoke test and
+verifies runtime files in the tarball before publishing. Real ScreenCaptureKit capture was verified on macOS, while
+real OS input injection was not exercised and the dsh plugin was not booted on Windows. It was not run against a live
+external Freefall brain/app (none available in the build environment), and dsh 0.3.0-rc.2 was checked at the API-source
+level only.
