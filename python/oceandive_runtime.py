@@ -227,7 +227,12 @@ def main(argv: list[str] | None = None) -> int:
                 server.close()
                 await server.wait_closed()
                 raise
-            print(f"oceandive runtime listening on {socket_path} (windows loopback)", flush=True)
+            print(
+                f"oceandive runtime listening on {socket_path} "
+                f"(windows loopback, provider={cfg.provider} decider={cfg.decider} "
+                f"drive={'allowed' if session.consent else 'locked'} confirmations={args.confirmations})",
+                flush=True,
+            )
             try:
                 await stop.wait()
             finally:
