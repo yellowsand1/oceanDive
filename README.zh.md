@@ -214,7 +214,7 @@ git clone https://github.com/walidboulanouar/freefall refs/freefall   # 0.2.0；
 FREEFALL_SRC=refs/freefall/src pnpm run oracle   # 默认即 refs/freefall/src
 ```
 
-`tests/fixtures/oracle.json` 包含 1,440 条由 Freefall 0.2.0 自身 Python 模块（`commands`、`draw`、`instant`、`decide.local`、`safety.gate`、`open_links`、`brain.stream_guard`）产生的用例；`tests/oracle.test.ts` 断言 TypeScript 移植对每一条都返回完全相同的结果。此外 `tests/plugin.test.ts` 用真实 Cordis 服务对接假控制服务器，校验每个工具的规范输出满足其声明的输出 schema；`tests/bridge.test.ts` 覆盖传输、协议错误、超时、中止与 Windows endpoint 流程。
+`tests/fixtures/oracle.json` 包含 1,440 条由 Freefall 0.2.0 自身 Python 模块（`commands`、`draw`、`instant`、`decide.local`、`safety.gate`、`open_links`、`brain.stream_guard`）产生的用例；`tests/oracle.test.ts` 断言 TypeScript 移植对每一条都返回完全相同的结果。此外 `tests/plugin.test.ts` 用真实 Cordis 服务对接假控制服务器，校验每个工具的规范输出满足其声明的输出 schema；`tests/bridge.test.ts` 覆盖传输、协议错误、超时、中止与 Windows endpoint 流程。夹具使用 Python 3.11 生成；Python 3.12 把浮点 `sum()` 改成了补偿求和，会让 `LocalDecider` 的选择概率在最后一位上产生差异，因此 CI 的 oracle 任务固定使用 Python 3.11。
 
 源码布局：
 

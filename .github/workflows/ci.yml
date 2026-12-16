@@ -62,7 +62,10 @@ jobs:
 
       - uses: actions/setup-python@v6.3.0
         with:
-          python-version: '3.12'
+          # Python 3.12 changed float sum() to a compensated sum, which shifts
+          # LocalDecider choice probabilities by one ulp. The committed fixture
+          # was generated with Python 3.11.
+          python-version: '3.11'
 
       - name: Fetch Freefall 0.2.0 at the pinned commit
         run: |
