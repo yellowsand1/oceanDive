@@ -142,6 +142,11 @@ export class BundledRuntime {
     this.logFile = join(options.dir, 'runtime.log')
   }
 
+  /** Merge extra environment for the child process; call before start to inject local bridge endpoints. */
+  setEnv(env: NodeJS.ProcessEnv): void {
+    this.options.env = { ...this.options.env, ...env }
+  }
+
   private childEnv(): NodeJS.ProcessEnv {
     return {
       ...process.env,

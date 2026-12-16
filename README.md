@@ -148,8 +148,9 @@ patch replaces the row's whole `config`, so restate any keys you keep:
 | `runtime.bootstrap` | `true` | Create/update the managed venv from `vendor/freefall/requirements-runtime.txt` on first start. |
 | `runtime.allowDrive` | `false` | Allow Freefall `drive` mode (real pointer and keyboard input) in the bundled runtime. |
 | `runtime.confirmations` | `true` | Bundled runtime: `true` asks dsh approval for lines the gate would ask about, granting only on `allowed-once` and denying (`(not confirmed)`) when no approval channel/agent context is active; `false` applies Freefall's confirmations-off rules (quit/close still ask and can be approved or denied). Background `run_task` confirmations after the tool returned fail closed. |
-| `runtime.provider` | unset | Optional planner provider override for `run_task`, e.g. `openrouter:google/gemini-3.1-flash-lite` or `deepseek:deepseek-flash` (with `DEEPSEEK_API_KEY` in the runtime environment); Freefall's env vars and config still apply. |
+| `runtime.provider` | unset | Optional planner provider override for `run_task`, e.g. `openrouter:google/gemini-3.1-flash-lite`, `deepseek:deepseek-flash` (with `DEEPSEEK_API_KEY` in the runtime environment), or `dsh:<model>` (with `runtime.dshLlmProvider`); Freefall's env vars and config still apply. |
 | `runtime.decider` | unset | Optional decision backend override for `decide` and the gate, e.g. `local` or `openai:gpt-6-luna` (falls back to `local` without a key). |
+| `runtime.dshLlmProvider` | unset | Registered dsh `ctx.llm` provider route (for example `deepseek`) used when `runtime.provider` is `dsh:<model>`. The bundled runtime then calls a loopback-only OpenAI-compatible bridge that forwards Freefall planner prompts and screen images (stored through dsh attachments) to `ctx.llm`; requires `runtime.provider: dsh:<model>`. Bundled runtime only. |
 | `runtime.display` | unset (`0`) | Bundled runtime capture display: `0` = display under the cursor, or a 1-based display index (0–64). |
 | `runtime.excludeBundleIds` | `[]` | Bundled runtime: bundle identifiers excluded from macOS ScreenCaptureKit capture. |
 | `runtime.fps` | unset (`4`) | Bundled runtime capture rate in frames per second (0.1–30). |
@@ -272,8 +273,11 @@ reason) and `oceandive_instant` never produces them.
   makes no network requests itself and has no telemetry. The bundled runtime's first bootstrap downloads pinned Python
   wheels from PyPI, and Freefall's planner/decider providers make requests according to your configuration.
 - Screen frames leave the machine only through Freefall itself, according to Freefall's own settings and the model
-  provider you configured there. This plugin sends an observed frame only to dsh's attachment store (when the
-  attachments service is present) so the model can see it as a tool result image.
+  provider you configured there, or through dsh's `ctx.llm` when `runtime.dshLlmProvider` routes the planner there
+  (configured in dsh, using dsh's own model provider and credentials). This plugin sends an observed frame to dsh's
+  attachment store (when the attachments service is present) so the model can see it as a tool result image. The
+  optional dsh LLM bridge listens only on `127.0.0.1` behind a per-start random bearer token and keeps planner
+  requests on loopback inside the plugin.
 - The plugin never reads, stores or asks for credentials. Freefall's gate and command parser refuse overlay text that
   asks for passwords or codes; password and secure fields are Freefall's business and are never read by this plugin.
 - `oceandive_act` and `oceandive_point` go through the brain's real safety gate, current mode and confirmations
@@ -313,10 +317,11 @@ reason) and `oceandive_instant` never produces them.
   act (dry-run and drive planning, gate and recorded events), protocol errors, stale endpoints, startup exit codes,
   decide, instant run_task, tasks, modes, confirmations and drive consent, Esc-twice kill switch and user-input
   interruption (synthetic monitor events), the confirmation bridge granted/denied through dsh approval, refusal to
-  drive without an input monitor, and capture tuning flags; supervisor unit tests cover managed-venv bootstrap and
-  failures, requirements stamp invalidation, startup timeout, concurrent startup, the win32 loopback-token endpoint
-  and confirmation bridge fail-closed paths. `pnpm test` currently runs 6 files / 80 tests; `scripts/runtime-smoke.mjs`
-  runs 43 checks. CI runs the runtime smoke on Ubuntu, macOS and Windows. Real ScreenCaptureKit capture through the
+  drive without an input monitor, capture tuning flags, and the `dsh:<model>` planner route through a fake
+  OpenAI-compatible bridge; supervisor unit tests cover managed-venv bootstrap and failures, requirements stamp
+  invalidation, startup timeout, concurrent startup, the win32 loopback-token endpoint, confirmation bridge
+  fail-closed paths, the dsh LLM bridge (`tests/llm-proxy.test.ts`) and approval routing. `pnpm test` currently runs
+  7 files / 85 tests; `scripts/runtime-smoke.mjs` runs 46 checks. CI runs the runtime smoke on Ubuntu, macOS and Windows. Real ScreenCaptureKit capture through the
   bundled runtime was verified on macOS; real OS input injection through Quartz/Win32 was not exercised by automated
   tests (events were recorded instead).
 - **External brain**: the control protocol is taken from Freefall 0.2.0's `mcp/__init__.py` (`Bridge`) and
@@ -443,10 +448,12 @@ GitHub Actions and pnpm dependencies updated weekly.
   (`oceandive_point`), `open`/`copy` lines and overlays need the Freefall app client (external brain).
   `runtime.confirmations: true` routes confirm-required lines to dsh approval for interactive calls; confirmations
   raised by a background `run_task` after the tool returned are denied.
-- `run_task` with a non-instant task needs a planner model configured for Freefall (for example
-  `runtime.provider: deepseek:deepseek-flash` with `DEEPSEEK_API_KEY`, or `OPENROUTER_API_KEY`). The plugin does not
-  yet route planner/decider calls through dsh's `ctx.llm`, so a DeepSeek provider configured only inside dsh is not
-  visible to Freefall; `decide` and the safety gate fall back to the offline decider when their backend has no key.
+- `run_task` with a non-instant task needs a planner model. With the bundled runtime you can either let Freefall call
+  its own provider (for example `runtime.provider: deepseek:deepseek-flash` with `DEEPSEEK_API_KEY`, or
+  `OPENROUTER_API_KEY`) or route the planner through dsh's `ctx.llm` with `runtime.provider: dsh:<model>` plus
+  `runtime.dshLlmProvider: <registered dsh route>`; the bridge needs dsh's attachments service for screen images and
+  currently routes only the planner (not the safety-gate/decide decider, which stays on Freefall's decider or falls
+  back to the offline `local` decider).
 - Freefall Live (realtime voice/video) is not exposed by the control protocol or this plugin. See [docs/gaps.md](docs/gaps.md)
   for the full list of gaps and the roadmap.
 

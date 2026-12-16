@@ -44,10 +44,12 @@ export interface OceanDiveRuntimeConfig {
   allowDrive?: boolean
   /** Ask-before-acting policy: true routes confirm-required lines through dsh approval (fail-closed without an approval channel); false applies Freefall's confirmations-off rules. Defaults to true. */
   confirmations?: boolean
-  /** Optional planner provider override for `run_task`, e.g. `openrouter:google/gemini-3.1-flash-lite`. */
+  /** Optional planner provider override for `run_task`, e.g. `openrouter:google/gemini-3.1-flash-lite` or `dsh:<model>`. */
   provider?: string
   /** Optional decision backend override for `decide` and the safety gate, e.g. `local` or `openai:gpt-6-luna`. */
   decider?: string
+  /** Registered dsh `ctx.llm` provider route used when `runtime.provider` is `dsh:<model>`. Bundled runtime only. */
+  dshLlmProvider?: string
   /** Bundle capture: 0 = display under the cursor, or a 1-based CGDirectDisplayID; defaults to 0. Bundled runtime only. */
   display?: number
   /** Bundle identifiers excluded from screen capture. Bundled runtime only. */
@@ -96,6 +98,7 @@ export interface ResolvedOceanDiveRuntimeConfig {
   confirmations: boolean
   provider?: string
   decider?: string
+  dshLlmProvider?: string
   display?: number
   excludeBundleIds: string[]
   fps?: number
@@ -153,8 +156,10 @@ export const Config: Schema<OceanDiveConfig> = z.object({
       .description('Allow drive mode (real pointer and keyboard input).'),
     confirmations: z.boolean().default(true)
       .description('true asks dsh approval for confirm-required lines (denying when no approval channel is active); false applies Freefall confirmations-off rules.'),
-    provider: z.string().description('Optional planner provider override for run_task.'),
+    provider: z.string().description('Optional planner provider override for run_task; dsh:<model> routes through dsh ctx.llm.'),
     decider: z.string().description('Optional decision backend override for decide and the safety gate.'),
+    dshLlmProvider: z.string()
+      .description('Registered dsh ctx.llm provider route used for runtime.provider "dsh:<model>" (bundled runtime only).'),
     display: z.number().step(1).min(0).max(64)
       .description('Capture display: 0 = under the cursor, or a 1-based display index. Bundled runtime only.'),
     excludeBundleIds: z.array(z.string())
@@ -249,6 +254,23 @@ export function resolveConfig(config: OceanDiveConfig = {}): ResolvedOceanDiveCo
       throw new RangeError(`oceanDive config "runtime.${key}" must be a non-empty string when set`)
     }
   }
+  const runtimeDshLlmProvider = rawRuntime.dshLlmProvider
+  if (runtimeDshLlmProvider !== undefined && (typeof runtimeDshLlmProvider !== 'string' || runtimeDshLlmProvider.trim() === '')) {
+    throw new RangeError('oceanDive config "runtime.dshLlmProvider" must be a non-empty string when set')
+  }
+  if (typeof rawRuntime.provider === 'string') {
+    const provider = rawRuntime.provider.trim()
+    const usesDsh = provider.startsWith('dsh:')
+    if (usesDsh && provider === 'dsh:') {
+      throw new RangeError('oceanDive config "runtime.provider" must name a model after "dsh:", e.g. "dsh:deepseek-flash"')
+    }
+    if (usesDsh && runtimeDshLlmProvider === undefined) {
+      throw new RangeError('oceanDive config "runtime.provider" with the dsh: vendor requires "runtime.dshLlmProvider"')
+    }
+    if (!usesDsh && runtimeDshLlmProvider !== undefined) {
+      throw new RangeError('oceanDive config "runtime.dshLlmProvider" requires "runtime.provider" to be "dsh:<model>"')
+    }
+  }
   const runtimeDisplay = rawRuntime.display === undefined
     ? undefined
     : integerInRange(rawRuntime.display, 0, 64, 'runtime.display')
@@ -278,6 +300,7 @@ export function resolveConfig(config: OceanDiveConfig = {}): ResolvedOceanDiveCo
       confirmations: runtimeConfirmations,
       ...(rawRuntime.provider === undefined ? {} : { provider: rawRuntime.provider }),
       ...(rawRuntime.decider === undefined ? {} : { decider: rawRuntime.decider }),
+      ...(runtimeDshLlmProvider === undefined ? {} : { dshLlmProvider: runtimeDshLlmProvider }),
       ...(runtimeDisplay === undefined ? {} : { display: runtimeDisplay }),
       excludeBundleIds: [...runtimeExcludeBundleIds],
       ...(runtimeFps === undefined ? {} : { fps: runtimeFps }),

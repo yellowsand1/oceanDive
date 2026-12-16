@@ -38,6 +38,9 @@ export type { BundledRuntimeOptions } from './runtime.ts'
 export { ConfirmationBridge, bundledConfirmEndpointPath } from './confirm.ts'
 export type { ConfirmationBridgeOptions, ConfirmationRequest, ToolApprovalContext } from './confirm.ts'
 
+export { LlmProxy } from './llm-proxy.ts'
+export type { LlmProxyOptions } from './llm-proxy.ts'
+
 export { jpegSize } from './jpeg.ts'
 export type { JpegSize } from './jpeg.ts'
 

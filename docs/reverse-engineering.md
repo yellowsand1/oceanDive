@@ -213,13 +213,14 @@ dsh (Cordis)
 
 `port`（8765）、`socketPath`（可选覆盖，强制 `runtime.backend: external`）、`timeoutMs`（120000）、`skill`（true）、
 `runtime.{backend='bundled', python='python3', dir=默认目录, bootstrap=true, allowDrive=false, confirmations=true,
-provider?, decider?, display?, excludeBundleIds=[], fps?, maxEdge?, jpegQuality?}`、`check.{confirmations=true,
-threshold=0.6, levels=5, platform='auto', fastPath=true, timeoutMs=2500}`。`resolveConfig` 在 schema 之外再做一次范围校验，
-供直接构造服务/测试使用。`check.platform: 'auto'` 与 `Freefall` 的 `platform=None` 一致：由宿主 OS 决定（`win32` → windows，
-否则 macos）。`display`/`excludeBundleIds`/`fps`/`maxEdge`/`jpegQuality` 透传给内置运行时 shim 的同名参数，再作为
-`load_config` 覆盖项写入 `Freefall` 的 `Config` 字段（外部 brain 模式下这些配置不生效，由外部 brain 自己的配置决定）。
-`runtime.confirmations: true` 表示闸门确认交给 dsh `ctx.approval`（无审批通道/上下文/授权则拒绝），`false` 表示
-Freefall 关闭确认的规则。
+provider?, decider?, dshLlmProvider?, display?, excludeBundleIds=[], fps?, maxEdge?, jpegQuality?}`、
+`check.{confirmations=true, threshold=0.6, levels=5, platform='auto', fastPath=true, timeoutMs=2500}`。`resolveConfig` 在
+schema 之外再做一次范围校验，供直接构造服务/测试使用。`check.platform: 'auto'` 与 `Freefall` 的 `platform=None` 一致：
+由宿主 OS 决定（`win32` → windows，否则 macos）。`display`/`excludeBundleIds`/`fps`/`maxEdge`/`jpegQuality` 透传给内置
+运行时 shim 的同名参数，再作为 `load_config` 覆盖项写入 `Freefall` 的 `Config` 字段（外部 brain 模式下这些配置不生效，
+由外部 brain 自己的配置决定）。`runtime.confirmations: true` 表示闸门确认交给 dsh `ctx.approval`（无审批通道/上下文/
+授权则拒绝），`false` 表示 Freefall 关闭确认的规则。`runtime.provider: 'dsh:<model>'` 必须同时给出
+`runtime.dshLlmProvider: '<已注册的 dsh ctx.llm 路由>'`（反之亦然），三者组合启用下面 §5.5 的 `ctx.llm` 规划器桥。
 
 ### 5.5 内置运行时（vendored Freefall Python brain）
 
@@ -244,10 +245,24 @@ Freefall 关闭确认的规则。
     Windows 回环 TCP + token），发送 `{line, reason, risk}` 并等待 `{approved}`；没有配置端点、超时、畸形回复或异常
     时返回 `false`（fail-closed）。插件侧由 `src/confirm.ts` 接收并调用 dsh `ctx.approval.request`，仅
     `allowed-once` 放行，且只在有活动工具调用上下文时可用；
-  - `decide` 在无 key 时回退 `local`（与 `freefall mcp` 相同）。
+  - `decide` 在无 key 时回退 `local`（与 `freefall mcp` 相同）；
+  - `dsh` 规划器提供方：`install_dsh_provider()` 在 `freefall.providers` 注册 `dsh` vendor（`DshProvider` 继承
+    `OpenAICompatibleProvider`，NORM1000 坐标网格，base URL 与 bearer token 来自 `OCEANDIVE_LLM_PROXY_URL/TOKEN`）。
+    `cfg.key_envs['dsh'] = ['OCEANDIVE_LLM_PROXY_TOKEN']` 让 Freefall 的 `require_key` 接受桥的 token；没有桥环境变量
+    时 `DshProvider` 抛出清晰的 `ProviderError`。
+- **dsh `ctx.llm` 规划器桥**（`src/llm-proxy.ts`，仅在配置了 `runtime.dshLlmProvider` 时由服务启动）：仅绑定
+  `127.0.0.1:0` 的 OpenAI Chat Completions 兼容服务器，每次启动随机 256-bit bearer token。它把 Freefall
+  `OpenAICompatibleProvider` 发来的 `system`/`user`/`assistant` 消息转换为 dsh `GenerateOptions`（`provider` 为配置的
+  dsh 路由、`model` 来自 `dsh:<model>` 后缀），流式 `StreamChunk` 转回 SSE `chat.completion.chunk`（含 usage 与
+  finish）；`image_url` 中的 base64 data URL 先经 `ctx.get('attachments').saveImage` 变成 `ImageAttachmentRef`，再作为
+  `ImageBlock` 放进手写的 `createUserMessage`；assistant 历史用 `createAssistantMessage` 保留。上游错误在未发送响应头
+  前返回 HTTP 502 JSON，在已开始流式输出后发送 SSE `error` 事件；请求体上限 32 MiB、单图 8 MiB、最多 16 张图、
+  `max_tokens` 1..8192。服务在启动运行时前启动代理并用 `BundledRuntime.setEnv()` 把 URL/token 注入子进程；停止时按
+  运行时 → LLM 桥 → 确认桥的顺序释放。该桥只路由规划器，`oceandive_decide`/安全闸门仍走 Freefall decider。
 - `BundledRuntime`（`src/runtime.ts`）负责管理生命周期：校验 Python ≥ 3.11，首次启动在 `runtime.dir/venv` 创建 venv
   并按 `requirements-runtime.txt` 的 sha256 戳安装/更新依赖，以 `python/oceandive_runtime.py --socket ...` 启动子进程，
   轮询端点就绪（30 秒超时，bootstrap 超时 10 分钟），日志写入 `runtime.dir/runtime.log`，服务释放时 `stop()`。
+  `setEnv()` 允许服务在启动前注入本地桥端点环境变量（确认端点 + LLM 桥 URL/token）。
   测试可用 `OCEANDIVE_RUNTIME_FAKE_FRAME` 提供静态帧（假帧采集器会按 `max_edge` 缩放）、
   `OCEANDIVE_RUNTIME_RECORD_INPUT` 把输入事件写入文件、`OCEANDIVE_RUNTIME_TEST_INPUT_EVENTS` 合成监控事件、
   `OCEANDIVE_RUNTIME_DISABLE_INPUT_MONITOR` 关闭真实监控（仅在录制型/测试后端下可用于隔离宿主输入）。
@@ -291,17 +306,22 @@ Freefall 关闭确认的规则。
 - `tests/oracle.test.ts`：上述 1,440 条差分用例。
 - `tests/confirm.test.ts`（4 项）：`bundledConfirmEndpointPath` 的平台命名、unix 确认端点的批准/拒绝/畸形/缺失/非法输入、
   handler 抛错时 fail-closed、Windows 回环端点要求 token（错误 token 拒绝）。
-- `tests/runtime.test.ts`（14 项）：假 Python 解释器测试 `BundledRuntime` 的 venv bootstrap 与依赖戳重装、pip/venv 失败、
+- `tests/llm-proxy.test.ts`（4 项）：`LlmProxy` 把 `ctx.llm` 流式 chunk 转成 OpenAI SSE 并映射请求（system/user/assistant、
+  max_tokens、temperature、usage、signal）、屏幕图像经假附件服务变为 `ImageBlock`、认证/输入/无附件/无 llm 的清晰错误、
+  上游同步/流中错误映射；无真实网络。
+- `tests/runtime.test.ts`（15 项）：假 Python 解释器测试 `BundledRuntime` 的 venv bootstrap 与依赖戳重装、pip/venv 失败、
   Python 版本不足、解释器缺失、启动超时、并发 `ensureStarted` 合并为一次启动、重启复用、默认安全参数（`--confirmations on`、
   无 `--allow-drive`）、`--allow-drive`/`--confirmations`/`--provider`/`--decider` 与采集参数透传、win32 回环 token 端点
   （`platform: 'win32'` + 假 TCP 服务器），以及 `OceanDiveService` 在内置运行时模式下的工具调用、启动失败时离线工具仍可用
-  且在线工具暴露 `OCEANDIVE_RUNTIME` 错误，还有闸门确认经假 `approval` 服务路由/拒绝/不可用/抛错及无上下文 fail-closed。
+  且在线工具暴露 `OCEANDIVE_RUNTIME` 错误，还有闸门确认经假 `approval` 服务路由/拒绝/不可用/抛错及无上下文 fail-closed，
+  以及 `runtime.provider: dsh:test-model` 时服务启动假 `ctx.llm` 桥、把 URL/token 注入子进程并经桥完成请求。
 - `scripts/runtime-smoke.mjs`：用真实 vendored 运行时（`python/oceandive_runtime.py` + `requirements-runtime.txt` 依赖）
-  在静态帧 + 录制输入后端上跑 43 项检查：`observe` 元数据/JPEG、陈旧端点覆盖、`set_mode`、drive 下 `act` 的规划/闸门/
+  在静态帧 + 录制输入后端上跑 46 项检查：`observe` 元数据/JPEG、陈旧端点覆盖、`set_mode`、drive 下 `act` 的规划/闸门/
   录制事件、多行与 Unicode 输入、`decide`（local）、`run_task` 即时命令与 `tasks`/`task_status`/`stop`、模式校验、
   confirmations 开启时的拒绝（`(not confirmed)`）与无确认桥时的 fail-closed、未授权 `drive` 的拒绝、合成 Esc 两次急停与
   下一次调用复位、合成用户输入打断、确认桥批准/拒绝（真实 Python 客户端 ↔ 假确认服务器）、无输入监控时拒绝真实
-  drive、采集参数（`max-edge` 等）生效、缺失/未知 op 与畸形 JSON 的错误应答、坏帧/缺依赖/缺 `--socket` 的启动退出码，
+  drive、采集参数（`max-edge` 等）生效、`dsh:<model>` 规划器经假 OpenAI SSE 服务器（校验 bearer token、model、任务文本与
+  data URL 屏幕图像到达桥并启动任务）、缺失/未知 op 与畸形 JSON 的错误应答、坏帧/缺依赖/缺 `--socket` 的启动退出码，
   以及停止后清理控制端点。脚本在 POSIX 使用 unix socket，在 Windows 使用 endpoint JSON + token 回环 TCP（CI 在 Ubuntu、
   macOS、Windows 上运行）；录制型场景关闭真实输入监控，避免宿主输入干扰测试。
 
@@ -349,7 +369,8 @@ Freefall 关闭确认的规则。
   与用户输入打断来自 Freefall 自己的 OS listen-only 监控，下一次 `act`/`decide`/`run_task` 前复位。闸门确认经私有端点
   （POSIX 0700 目录内 unix socket；Windows 回环 token）送到插件并转交 dsh `ctx.approval`，仅 `allowed-once` 放行；
   没有审批通道、活动上下文、拒绝/取消/超时/异常时一律 fail-closed。后台 `run_task` 在工具返回后的确认没有活动上下文，
-  当前 fail-closed。
+  当前 fail-closed。配置了 `runtime.dshLlmProvider` 时，规划器屏幕帧会经 dsh 附件服务送入插件内的仅回环 LLM 桥并交给
+  dsh `ctx.llm`（由 dsh 配置的模型提供方处理）；桥使用每次启动随机 token，不接受非回环连接，不记录请求内容。
 - `oceandive_check` 是离线启发式预览，不构成授权；文档与 Skill 都明确禁止用它绕过 brain 的拒绝或确认。
 - 工具输出经运行时校验 + 输出 schema 双重约束；对 brain 响应有 64 MiB 行上限与超时/中止处理。
 
@@ -387,13 +408,15 @@ invalidation, startup timeout, concurrent startup, the win32 loopback-token endp
 smoke test against the vendored runtime on Ubuntu, macOS and Windows uses a still frame and a recording input backend
 to cover observe, act, decide, instant tasks, modes, confirmations, drive consent, the Esc-twice kill switch and
 user-input interruption (synthetic monitor events), the dsh approval confirmation bridge (granted/denied/fail-closed),
-refusal to drive without an input monitor, capture tuning flags, protocol errors and startup exit codes. The plugin
-does not yet route planner/decider calls through dsh `ctx.llm`; Freefall's own providers (for example DeepSeek with
-`DEEPSEEK_API_KEY`) are used instead. Freefall Live (realtime voice/video), background mode, accessibility `#N`
-elements, the pointer lane, `open`/`copy` and overlays require the Freefall app client or a realtime model and are not
-implemented in the bundled runtime; `docs/gaps.md` records the full gap list and roadmap. CI also verifies the vendored
-source matches the pinned upstream commit and runs the bundled runtime inside dsh both with a preinstalled interpreter and with the plugin-managed bootstrap; the release workflow runs the smoke test and
-verifies runtime files in the tarball before publishing. Real ScreenCaptureKit capture was verified on macOS, while
+refusal to drive without an input monitor, capture tuning flags, the dsh `ctx.llm` planner bridge through a fake
+OpenAI-compatible server, protocol errors and startup exit codes. Planner calls can use Freefall's own providers (for
+example DeepSeek with `DEEPSEEK_API_KEY`) or be routed through dsh `ctx.llm` with `runtime.provider: dsh:<model>` plus
+`runtime.dshLlmProvider`; the safety-gate/`decide` decider is not routed through `ctx.llm`. Freefall Live (realtime
+voice/video), background mode, accessibility `#N` elements, the pointer lane, `open`/`copy` and overlays require the
+Freefall app client or a realtime model and are not implemented in the bundled runtime; `docs/gaps.md` records the
+full gap list and roadmap. CI also verifies the vendored source matches the pinned upstream commit and runs the
+bundled runtime inside dsh both with a preinstalled interpreter and with the plugin-managed bootstrap; the release
+workflow runs the smoke test and verifies runtime files in the tarball before publishing. Real ScreenCaptureKit capture was verified on macOS, while
 real OS input injection was not exercised and the dsh plugin was not booted on Windows. It was not run against a live
 external Freefall brain/app (none available in the build environment), and dsh 0.3.0-rc.2 was checked at the API-source
 level only.

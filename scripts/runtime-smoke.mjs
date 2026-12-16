@@ -11,6 +11,7 @@
  */
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer as createHttpServer } from 'node:http'
 import { createConnection, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -123,6 +124,49 @@ async function startConfirmServer(name, decide) {
       const closeAll = server.closeAllConnections
       server.close(() => resolve())
       if (typeof closeAll === 'function') closeAll.call(server)
+    }),
+  }
+}
+
+async function startFakeLlmServer(name) {
+  const requests = []
+  const expectedToken = 'smoke-llm-token'
+  const server = createHttpServer((req, res) => {
+    let body = ''
+    req.setEncoding('utf8')
+    req.on('data', (chunk) => { body += chunk })
+    req.on('end', () => {
+      let parsed = null
+      try { parsed = JSON.parse(body) } catch { parsed = null }
+      requests.push({ method: req.method, url: req.url, auth: req.headers.authorization, body: parsed })
+      if (req.method !== 'POST' || req.url !== '/v1/chat/completions' || req.headers.authorization !== `Bearer ${expectedToken}`) {
+        res.writeHead(401, { 'content-type': 'application/json' })
+        res.end('{"error":{"message":"unauthorized"}}')
+        return
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      const send = (delta, finish = null) => {
+        res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`)
+      }
+      send({ role: 'assistant' })
+      send({ content: 'done "smoke planner done"\n' })
+      send({}, 'stop')
+      res.write('data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":4}}\n\n')
+      res.end('data: [DONE]\n\n')
+    })
+  })
+  await new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', resolve)
+  })
+  return {
+    name,
+    url: `http://127.0.0.1:${server.address().port}/v1`,
+    token: expectedToken,
+    requests,
+    stop: () => new Promise((resolve) => {
+      server.close(() => resolve())
+      if (typeof server.closeAllConnections === 'function') server.closeAllConnections()
     }),
   }
 }
@@ -408,7 +452,44 @@ try {
     await tuned.stop()
   }
 
-  // 8. Startup error paths exit with a clear status instead of hanging.
+  // 8. Freefall's dsh:<model> planner provider forwards model calls to a loopback
+  // OpenAI-compatible bridge (the plugin runs the real dsh ctx.llm bridge).
+  const fakeLlm = await startFakeLlmServer('planner')
+  const planner = await startRuntime('planner', [
+    '--allow-drive', '--confirmations', 'off', '--provider', 'dsh:smoke-model', '--decider', 'local',
+  ], {
+    OCEANDIVE_LLM_PROXY_URL: fakeLlm.url,
+    OCEANDIVE_LLM_PROXY_TOKEN: fakeLlm.token,
+  })
+  try {
+    const observed = await call(planner.socketPath, { op: 'observe' })
+    check(observed.value?.mode === 'dry-run' && planner.output().includes('provider=dsh:smoke-model'),
+      'the dsh:<model> planner provider is accepted at startup')
+    await call(planner.socketPath, { op: 'set_mode', mode: 'drive' })
+    const started = await call(planner.socketPath, { op: 'run_task', text: 'look at the screen and finish the planner smoke test' })
+    check(started.value?.task_id === 1, 'run_task starts a model-planning task through the dsh provider bridge')
+    let request
+    for (let attempt = 0; attempt < 100 && request === undefined; attempt++) {
+      request = fakeLlm.requests[0]
+      if (request === undefined) await new Promise((r) => setTimeout(r, 50))
+    }
+    const userContent = request?.body?.messages?.at(-1)?.content
+    const imagePart = Array.isArray(userContent)
+      ? userContent.find((part) => part?.type === 'image_url' && String(part?.image_url?.url ?? '').startsWith('data:image/jpeg;base64,'))
+      : undefined
+    check(request !== undefined
+      && request.auth === `Bearer ${fakeLlm.token}`
+      && request.body?.model === 'smoke-model'
+      && request.body?.stream === true
+      && imagePart !== undefined
+      && JSON.stringify(request.body?.messages ?? []).includes('planner smoke test'),
+    'Freefall sends the model, task and screen image through the dsh LLM bridge protocol')
+  } finally {
+    await planner.stop()
+    await fakeLlm.stop()
+  }
+
+  // 9. Startup error paths exit with a clear status instead of hanging.
   const noMonitor = await runToExit([SCRIPT, '--socket', join(work, 'no-monitor.sock'), '--allow-drive'], {
     OCEANDIVE_RUNTIME_FAKE_FRAME: FRAME,
     OCEANDIVE_RUNTIME_DISABLE_INPUT_MONITOR: '1',

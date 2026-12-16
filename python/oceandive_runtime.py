@@ -147,9 +147,44 @@ class SessionKillSwitch:
         return self._inner.reason
 
 
+def install_dsh_provider() -> None:
+    """Register `dsh:<model>`: Freefall planner calls forwarded to dsh's ctx.llm bridge."""
+    import types
+
+    import freefall.providers as providers_pkg
+    from freefall.commands import NORM1000
+    from freefall.providers.base import ProviderError
+    from freefall.providers.openai_compatible import OpenAICompatibleProvider
+
+    class DshProvider(OpenAICompatibleProvider):
+        vendor = "dsh"
+
+        def __init__(self, model: str):
+            base_url = os.environ.get("OCEANDIVE_LLM_PROXY_URL", "").strip().rstrip("/")
+            token = os.environ.get("OCEANDIVE_LLM_PROXY_TOKEN", "").strip()
+            if not base_url or not token:
+                raise ProviderError(
+                    "dsh:<model> needs the oceanDive dsh LLM bridge; configure runtime.provider "
+                    "'dsh:<model>' together with runtime.dshLlmProvider"
+                )
+            super().__init__(model, token, base_url)
+            # DeepSeek-style 0-1000 grid for screen coordinates, like the DeepSeek provider.
+            self.coordinate_space = NORM1000
+
+    module = types.ModuleType("freefall.providers.dsh")
+
+    def create(model: str, config) -> DshProvider:
+        return DshProvider(model)
+
+    module.create = create
+    sys.modules["freefall.providers.dsh"] = module
+    providers_pkg.VENDORS["dsh"] = "dsh"
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     load_config, vendor_has_key, dispatch, session_mod, DisplayGeometry, Image = load_freefall()
+    install_dsh_provider()
 
     overrides = {
         "provider": args.provider,
@@ -162,6 +197,9 @@ def main(argv: list[str] | None = None) -> int:
     }
     try:
         cfg = load_config(None, overrides)
+        # The dsh:<model> planner's key is the per-start token of the plugin's
+        # local ctx.llm bridge; Freefall's require_key checks this env name.
+        cfg.key_envs["dsh"] = ["OCEANDIVE_LLM_PROXY_TOKEN"]
         if not vendor_has_key(cfg, cfg.decider):
             cfg.decider = "local"
     except Exception as exc:

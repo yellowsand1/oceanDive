@@ -107,6 +107,9 @@ describe('config', () => {
       allowDrive: true, confirmations: false, provider: 'openrouter:google/gemini-3.1-flash-lite', decider: 'local',
       display: 1, excludeBundleIds: ['com.example.Bank'], fps: 2.5, maxEdge: 1600, jpegQuality: 80,
     })
+    expect(resolveConfig({
+      runtime: { provider: 'dsh:deepseek-flash', dshLlmProvider: 'deepseek' },
+    }).runtime).toMatchObject({ provider: 'dsh:deepseek-flash', dshLlmProvider: 'deepseek' })
     expect(resolveConfig({ runtime: { allowDrive: true } }).runtime).toMatchObject({ backend: 'bundled', allowDrive: true })
     expect(resolveConfig({ socketPath: '/tmp/x.sock', runtime: { backend: 'bundled', dir: '/tmp/rt' } }).runtime)
       .toMatchObject({ backend: 'external', dir: '/tmp/rt' })
@@ -138,6 +141,10 @@ describe('config', () => {
       [{ runtime: { confirmations: 'no' } }, /runtime\.confirmations/],
       [{ runtime: { provider: '' } }, /runtime\.provider/],
       [{ runtime: { decider: 5 } }, /runtime\.decider/],
+      [{ runtime: { provider: 'dsh:' } }, /runtime\.provider/],
+      [{ runtime: { provider: 'dsh:deepseek-flash' } }, /dshLlmProvider/],
+      [{ runtime: { provider: 'dsh:deepseek-flash', dshLlmProvider: '' } }, /runtime\.dshLlmProvider/],
+      [{ runtime: { provider: 'openrouter:x', dshLlmProvider: 'deepseek' } }, /dshLlmProvider/],
       [{ runtime: { display: -1 } }, /runtime\.display/],
       [{ runtime: { display: 1.5 } }, /runtime\.display/],
       [{ runtime: { excludeBundleIds: 'com.example.App' } }, /runtime\.excludeBundleIds/],

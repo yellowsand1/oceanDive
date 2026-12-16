@@ -43,7 +43,10 @@ narrower tool (a shell command, an API, a file edit) cannot do it.
    - A bounded judgment about the screen ("is this the send button?", "is this
      risky?"): \`oceandive_decide\`.
    - A multi-step goal that needs planning on fresh frames: \`oceandive_run_task\`,
-     then poll \`oceandive_task_status\` and \`oceandive_observe\`.
+     then poll \`oceandive_task_status\` and \`oceandive_observe\`. A non-instant
+     task needs a planner model (configured in the runtime as a Freefall
+     provider or through dsh's model bridge); if the task reports a missing
+     model or key, report that instead of pretending it ran.
    - A specific input step: write command lines and run them with \`oceandive_act\`.
 3. **Check before risky lines.** Run \`oceandive_check\` on lines that send, delete,
    pay, enter credentials or type a password. It reports allow / confirm / deny /

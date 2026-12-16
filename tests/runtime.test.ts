@@ -18,6 +18,12 @@ const fs = require('node:fs')
 const path = require('node:path')
 const logPath = process.env.OCEANDIVE_FAKE_PY_LOG
 const log = (line) => { if (logPath) fs.appendFileSync(logPath, line + '\\n') }
+if (process.env.OCEANDIVE_FAKE_PY_LOG_ENV) {
+  log('env ' + JSON.stringify({
+    url: process.env.OCEANDIVE_LLM_PROXY_URL,
+    token: process.env.OCEANDIVE_LLM_PROXY_TOKEN,
+  }))
+}
 const args = process.argv.slice(2)
 if (args[0] === '-c') {
   if (process.env.OCEANDIVE_FAKE_PY_OLD) { console.error('Python 3.9 is too old'); process.exit(3) }
@@ -508,5 +514,63 @@ describe('OceanDiveService with the bundled runtime', () => {
     outcome = 'allowed-once'
     expect(await service.act(['type "send Bob the report"']))
       .toEqual(['type "send Bob the report" (denied)'])
+  })
+
+  it('starts the dsh LLM bridge for runtime.provider dsh:<model> and hands its endpoint to the runtime', async () => {
+    const work = tempDir()
+    const ctx = new Context()
+    ctx.provide('tools', { register() { return () => {} } } as unknown as ToolsService)
+    ctx.provide('skills', { register() { return () => {} } } as unknown as SkillRegistry)
+    const llmCalls: Record<string, unknown>[] = []
+    ctx.provide('llm', {
+      stream(options: Record<string, unknown>) {
+        llmCalls.push(options)
+        return (async function* () {
+          yield { type: 'text-delta', index: 0, text: 'ok' }
+          yield { type: 'finish', reason: { kind: 'stop' } }
+        })()
+      },
+    } as never)
+    const saved = { ...process.env }
+    Object.assign(process.env, runtimeEnv(work, { OCEANDIVE_FAKE_PY_LOG_ENV: '1' }))
+    cleanups.push(() => { process.env = saved })
+    const config: OceanDiveConfig = {
+      runtime: {
+        dir: join(work, 'runtime'), python: fakePython(), bootstrap: false,
+        provider: 'dsh:test-model', dshLlmProvider: 'fake-dsh-route', decider: 'local',
+      },
+    }
+    const fiber = await ctx.plugin(OceanDiveService, config)
+    cleanups.push(async () => { await fiber.dispose(); await new Promise((r) => setTimeout(r, 100)) })
+    const service = ctx.get('oceandive') as OceanDiveService
+    expect(await service.act(['click 10 20'])).toEqual(['click 10 20 (ok)'])
+
+    const logPath = join(work, 'fake-python.log')
+    let envLine: { url?: string; token?: string } | undefined
+    for (let attempt = 0; attempt < 50 && envLine === undefined; attempt++) {
+      if (existsSync(logPath)) {
+        const line = readFileSync(logPath, 'utf8').split('\n').find((entry) => entry.startsWith('env '))
+        if (line !== undefined) envLine = JSON.parse(line.slice(4)) as { url?: string; token?: string }
+      }
+      if (envLine === undefined) await new Promise((r) => setTimeout(r, 50))
+    }
+    expect(envLine?.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/v1$/)
+    expect(envLine?.token).toMatch(/^[0-9a-f]{64}$/)
+
+    const response = await fetch(`${envLine!.url}/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${envLine!.token}` },
+      body: JSON.stringify({
+        model: 'test-model',
+        messages: [{ role: 'user', content: 'plan' }],
+      }),
+    })
+    expect(response.status).toBe(200)
+    expect(await response.text()).toContain('ok')
+    expect(llmCalls).toHaveLength(1)
+    expect(llmCalls[0]).toMatchObject({
+      provider: 'fake-dsh-route', model: 'test-model', maxTokens: 800,
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'plan' }] }],
+    })
   })
 })

@@ -19,8 +19,9 @@ Freefall 的价值可以拆成六层：
 6. **可扩展的 brain 协议**：本地控制通道与 WebSocket 会话协议，供 MCP、应用和其他代理接入。
 
 oceanDive 当前真正交付的是：**在 dsh 里以模型工具调用 Freefall 的 brain**——自带 vendored Python
-运行时、11 个工具、离线 check/instant、安全闸门与确认链路、急停/打断、可配置的采集参数、差分 oracle、
-跨平台 CI 与真实 dsh 集成测试。第 5 层的桌面 UI、Live 语音视频和第 4 层的 background/私有目标捕获仍是缺口。
+运行时、11 个工具、离线 check/instant、安全闸门与确认链路、急停/打断、可配置的采集参数、规划器可经 dsh
+`ctx.llm` 路由、差分 oracle、跨平台 CI 与真实 dsh 集成测试。第 5 层的桌面 UI、Live 语音视频和第 4 层的
+background/私有目标捕获仍是缺口。
 
 ## 本轮已补上（Unreleased）
 
@@ -45,10 +46,29 @@ oceanDive 当前真正交付的是：**在 dsh 里以模型工具调用 Freefall
   - 已知边界：**`run_task` 在工具返回之后由后台任务发起的确认没有活动工具上下文，会 fail-closed**（见下）。
 - [x] **采集/显示参数暴露**：`runtime.{display, excludeBundleIds, fps, maxEdge, jpegQuality}` 透传到 Freefall
   `load_config` 覆盖项，并经由 shim 参数、假帧缩放与运行时冒烟测试验证。
+### P1 模型：dsh `ctx.llm` 规划器桥
+
+- [x] **`runtime.provider: dsh:<model>` + `runtime.dshLlmProvider: <dsh 路由>`**：
+  - 插件在启动内置运行时前启动仅 `127.0.0.1` 的 OpenAI Chat Completions 兼容桥（`src/llm-proxy.ts`，
+    每次启动随机 256-bit bearer token），把 Freefall 规划器请求（system/user/assistant 消息、流式
+    text-delta、usage、finish/error）转换为 dsh `ctx.llm.stream` 调用；
+  - OpenAI 格式的 `image_url` 屏幕图像先经 dsh 附件服务 `saveImage` 存为附件引用，再放进 `ImageBlock`，
+    由 dsh 所选模型适配器按自己的能力投影；没有附件服务时返回清晰的 503；
+  - Freefall 侧注册 `dsh` provider（`DshProvider`，继承 OpenAI 兼容实现，NORM1000 坐标网格，使用桥的
+    token 通过 Freefall 的 key 检查），shim 通过 `OCEANDIVE_LLM_PROXY_URL/TOKEN` 获得端点；
+  - 流式中断/取消、请求大小（32 MiB）、图像大小（8 MiB）、图像数量（16）、`max_tokens`（1..8192）都有
+    边界与明确错误；
+  - 测试：`tests/llm-proxy.test.ts`（4 项：流式转换与请求映射、图像附件、认证/输入/服务不可用、上游错误）、
+    `tests/runtime.test.ts`（15 项，含 service 启动桥并把端点交给子进程）、`tests/unit.test.ts` 配置校验、
+    `scripts/runtime-smoke.mjs`（46 项，含真实 shim 的 `dsh:<model>` 规划器经假 OpenAI SSE 服务器完成
+    `run_task` 并验证 model/token/任务文本/屏幕图像都到达桥）。
+  - 边界：只路由规划器，不路由 `oceandive_decide`/安全闸门 decider（决策器仍是 Freefall decider 或离线
+    `local` 回退）；需要真实 dsh profile 中已注册该 provider route；未做真实模型 API 调用测试。
 - [x] **测试**：`tests/confirm.test.ts`（4 项：端点命名、unix 批准/拒绝/畸形/非法输入、handler 异常 fail-closed、
-  win32 token）、`tests/runtime.test.ts`（14 项，含 approval 服务假实现与 fail-closed 路径）、
-  `scripts/runtime-smoke.mjs`（43 项，新增急停、用户打断、确认桥批准/拒绝、无监控拒绝 drive、采集参数）。
-  `pnpm test` 共 6 个文件 / 80 项。
+  win32 token）、`tests/runtime.test.ts`（15 项，含 approval 服务假实现、dsh LLM 桥 env 注入与 fail-closed 路径）、
+  `tests/llm-proxy.test.ts`（4 项）、`scripts/runtime-smoke.mjs`（46 项，含急停、用户打断、确认桥批准/拒绝、
+  无监控拒绝 drive、采集参数与 dsh 规划器桥）。
+  `pnpm test` 共 7 个文件 / 85 项。
 
 ## 仍缺的功能（按优先级）
 
@@ -63,13 +83,17 @@ oceanDive 当前真正交付的是：**在 dsh 里以模型工具调用 Freefall
     decider: local
   ```
   并在 dsh 进程环境中提供 `DEEPSEEK_API_KEY`（或使用 Freefall 自己的 `~/.config/freefall/config.toml` /
-  `FREEFALL_*` 配置；插件不读取 `~/.dsh/.credentials.yaml`）。CI 只验证配置透传，不调用真实模型。
-- [ ] **使用 dsh `ctx.llm` 作为规划器/决策器模型来源**：插件目前完全不调用 `ctx.llm`。dsh 里配置的 DeepSeek
-  provider/key 不会自动传给内置 Python 运行时；若用户只在 dsh 中配置了 DeepSeek 而没有在环境中提供
-  `DEEPSEEK_API_KEY`，`run_task` 的非即时任务没有可用模型。
-  可行方案：在插件内起一个仅本机回环、带随机 token 的 OpenAI 兼容代理，把 Freefall provider 的请求转发到
-  `ctx.llm`（需要处理流式响应、多模态帧/图片、超时/取消、错误映射，并确认 `ctx.llm` 的公开接口与模型能力），
-  或在插件配置里显式声明 Freefall 侧的 provider/base URL/key 环境变量名。安全上不能让模型决策覆盖本地安全闸门。
+  `FREEFALL_*` 配置；插件不读取 `~/.dsh/.credentials.yaml`）。CI 只验证配置透传与启动行，不调用真实模型。
+  若希望复用 dsh profile 内配置的 DeepSeek 提供方，用上面的 `dsh:<model>` + `runtime.dshLlmProvider` 路径。
+- [x] **使用 dsh `ctx.llm` 作为规划器模型来源**：见上节，`runtime.provider: dsh:<model>` +
+  `runtime.dshLlmProvider` 已实现并通过假 `ctx.llm` / 假 OpenAI 桥测试。超出“只有规划器”的部分仍缺：
+  - [ ] **用 dsh `ctx.llm` 作为安全闸门 / `oceandive_decide` 的 decider**：Freefall 的安全 decider 走的是
+    predicate/choice/score 结构化协议，不能直接用 OpenAI Chat 桥替代；保持本地 `local` 启发式兜底是安全默认，
+    若要接入需要独立的结构化 decider 适配层并验证不会削弱闸门。
+  - [ ] **真实 dsh profile 中的 `ctx.llm` 路由联调**：当前用假 `ctx.llm` 流和假 OpenAI SSE 服务器验证协议；
+    未在真实 dsh 会话中调用真实 DeepSeek 模型（需要密钥）。
+  - [ ] **非视觉规划模型**：如果 dsh 所选模型不支持图像，Freefall 仍会发送屏幕帧；桥按 dsh 模型适配器的
+    能力投影（可能报错或丢弃图像），需要有针对性的提示/降级策略。
 - [ ] **模型/提供方选择的端到端测试**：需要可选的真实 API 冒烟（有密钥时才跑）与无网络时清晰报错。
 - [ ] **按工具调用覆盖 decider 的线上路径**：`oceandive_decide` 没有 runtime 级 decider 之外的 per-call 覆盖；
   规划器的 `provider`/`decider` 只有 `run_task` 支持。
@@ -153,9 +177,9 @@ oceanDive 当前真正交付的是：**在 dsh 里以模型工具调用 Freefall
 
 ## 建议的下一步顺序
 
-1. **提交并验证本轮 P0**：急停/输入监控、确认桥、采集参数与文档/CI。
-2. **模型来源**：把 `ctx.llm` → Freefall provider 的方案做成设计原型（回环代理或显式配置），同时给出
-   DeepSeek 直连的完整配置示例与可选真实 API 冒烟；保持安全闸门/decider 的本地兜底不变。
+1. **提交并验证 P0 与模型桥**：急停/输入监控、确认桥、采集参数、`dsh:<model>` 规划器桥与文档/CI。
+2. **真实模型联调（可选）**：在真实 dsh profile 里用 DeepSeek 验证 `runtime.provider: dsh:<model>` +
+   `runtime.dshLlmProvider`，加一个需要密钥才运行的 opt-in 冒烟；为无视觉模型提供清晰提示。
 3. **Live 范围决策**：若保留，做显式开关 + fake realtime 的集成测试，并写清需要 Gemini/OpenAI realtime 密钥；
    若不做，在 README/限制中明确标为不在范围内（当前已是未实现状态）。
 4. **后台确认**：为 `run_task` 的待确认状态设计持久化审批/恢复流程，解决后台任务 fail-closed 的可用性问题。

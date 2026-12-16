@@ -15,11 +15,19 @@
   after the tool returned have no active context and fail closed.
 - **Capture tuning config**: new `runtime.{display, excludeBundleIds, fps, maxEdge, jpegQuality}` options pass
   through to Freefall's config loader for the bundled runtime; the fake-frame capturer honors `maxEdge`.
-- New tests: `tests/confirm.test.ts` (4), `OceanDiveService` approval routing in `tests/runtime.test.ts` (now 14),
-  and runtime smoke checks for kill switch, user-input interruption, confirmation bridge, monitor refusal and capture
-  tuning (43 checks total). `pnpm test` now runs 6 files / 80 tests. Added `docs/gaps.md` with the honest gap audit and
-  roadmap, and updated READMEs, Skill and reverse-engineering notes; `runtime.provider: deepseek:deepseek-flash` with
-  `DEEPSEEK_API_KEY` is documented as the direct Freefall route.
+- **dsh `ctx.llm` planner bridge**: `runtime.provider: "dsh:<model>"` with `runtime.dshLlmProvider` starts a
+  loopback-only OpenAI Chat Completions compatible bridge (`src/llm-proxy.ts`, per-start bearer token). The bundled
+  runtime registers a `dsh` Freefall provider that sends planner requests (messages, streamed text deltas, usage) and
+  screen images (stored through dsh attachments before becoming `ImageBlock`s) to dsh's `ctx.llm`, so a DeepSeek
+  provider configured only inside dsh can plan `run_task` without `DEEPSEEK_API_KEY` in Freefall's environment. Only
+  the planner is routed; `decide` and the safety-gate decider keep Freefall's decider / offline `local` fallback.
+  Direct Freefall providers such as `deepseek:deepseek-flash` remain available unchanged.
+- New tests: `tests/confirm.test.ts` (4), `tests/llm-proxy.test.ts` (4), `OceanDiveService` approval routing and LLM
+  bridge startup in `tests/runtime.test.ts` (now 15), config validation in `tests/unit.test.ts`, and runtime smoke
+  checks for kill switch, user-input interruption, confirmation bridge, monitor refusal, capture tuning and the
+  `dsh:<model>` planner route through a fake OpenAI-compatible bridge (46 checks total). `pnpm test` now runs 7 files
+  / 85 tests. Added `docs/gaps.md` with the honest gap audit and roadmap, and updated READMEs, Skill and
+  reverse-engineering notes.
 - Expanded bundled-runtime coverage: unit tests for venv/bootstrap failures, requirements stamp invalidation,
   startup timeout, concurrent `ensureStarted`, the win32 loopback-token endpoint and runtime startup errors surfaced
   through the service; runtime smoke tests for protocol errors, stale endpoints, startup exit codes and Windows

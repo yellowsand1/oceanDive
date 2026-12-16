@@ -11,6 +11,7 @@ import {
 } from './confirm.ts'
 import { OceanDiveProtocolError, OceanDiveRuntimeError } from './errors.ts'
 import { jpegSize } from './jpeg.ts'
+import { LlmProxy } from './llm-proxy.ts'
 import { runCheck, runInstant, type CheckParams, type CheckResult, type InstantParams, type InstantResult } from './operations.ts'
 import { BundledRuntime } from './runtime.ts'
 import type { DecisionAnswer, DecisionQuestion, OceanDiveMode, OceanDiveTask } from './protocol.ts'
@@ -49,6 +50,7 @@ export class OceanDiveService extends Service implements OceanDiveToolsHost {
   readonly client: OceanDiveClient
   private readonly runtime?: BundledRuntime
   private readonly confirmBridge?: ConfirmationBridge
+  private readonly llmProxy?: LlmProxy
   private readonly approvalContexts = new Set<ToolApprovalContext>()
 
   constructor(ctx: Context, config: OceanDiveConfig = {}) {
@@ -61,6 +63,13 @@ export class OceanDiveService extends Service implements OceanDiveToolsHost {
         endpointPath: confirmEndpoint,
         handler: (request) => this.requestConfirmation(request),
       })
+      if (runtimeConfig.dshLlmProvider !== undefined) {
+        this.llmProxy = new LlmProxy({
+          provider: runtimeConfig.dshLlmProvider,
+          getLlm: () => this.ctx.get('llm'),
+          getAttachments: () => this.ctx.get('attachments'),
+        })
+      }
       this.runtime = new BundledRuntime({
         dir: runtimeConfig.dir,
         python: runtimeConfig.python,
@@ -99,6 +108,13 @@ export class OceanDiveService extends Service implements OceanDiveToolsHost {
 
   private async startBundledRuntime(): Promise<void> {
     if (this.confirmBridge !== undefined) await this.confirmBridge.start()
+    if (this.llmProxy !== undefined) {
+      await this.llmProxy.start()
+      const url = this.llmProxy.baseUrl
+      const token = this.llmProxy.token
+      if (url === undefined || token === undefined) throw new Error('dsh LLM bridge did not start')
+      this.runtime?.setEnv({ OCEANDIVE_LLM_PROXY_URL: url, OCEANDIVE_LLM_PROXY_TOKEN: token })
+    }
     if (this.runtime !== undefined) await this.runtime.ensureStarted()
   }
 
@@ -106,7 +122,11 @@ export class OceanDiveService extends Service implements OceanDiveToolsHost {
     try {
       await this.runtime?.stop()
     } finally {
-      await this.confirmBridge?.stop()
+      try {
+        await this.llmProxy?.stop()
+      } finally {
+        await this.confirmBridge?.stop()
+      }
     }
   }
 
