@@ -1,5 +1,8 @@
 # oceanDive
 
+[![CI](https://github.com/yellowsand1/oceanDive/actions/workflows/ci.yml/badge.svg)](https://github.com/yellowsand1/oceanDive/actions/workflows/ci.yml)
+[![Release](https://github.com/yellowsand1/oceanDive/actions/workflows/release.yml/badge.svg)](https://github.com/yellowsand1/oceanDive/actions/workflows/release.yml)
+
 English | [中文](README.zh.md)
 
 A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`) plugin that brings
@@ -66,7 +69,10 @@ dsh plugin --profile <name> add ./oceanDive
 # from a tarball built with `pnpm pack` (prepack builds lib/)
 dsh plugin --profile <name> add ./oceanDive-0.1.0.tgz
 
-# from GitHub once the repository is public (pnpm builds it through `prepare`)
+# from the prebuilt GitHub Release tarball (no build step on install)
+dsh plugin --profile <name> add https://github.com/yellowsand1/oceanDive/releases/download/v0.1.0/oceanDive-0.1.0.tgz
+
+# from GitHub (pnpm builds it through `prepare`)
 dsh plugin --profile <name> add github:yellowsand1/oceanDive
 ```
 
@@ -304,6 +310,22 @@ Source layout:
 | `src/service.ts` | `OceanDiveService` (`ctx.oceandive`): registration, observation image attachment, host methods. |
 | `src/index.ts` | Default service export plus public named exports. |
 | `scripts/oracle.py` | Differential oracle generator (runs the original Python modules). |
+
+## CI and releases
+
+`.github/workflows/ci.yml` runs on pushes to `main`, pull requests and manual dispatches:
+
+- **test** — `pnpm install --frozen-lockfile`, `pnpm run typecheck` and `pnpm test` on Node 22.19.0 and 24.x;
+- **oracle** — regenerates `tests/fixtures/oracle.json` from Freefall 0.2.0 at a pinned commit and fails if the
+  committed fixture has drifted;
+- **package** — runs `pnpm pack`, checks the tarball file list, then installs both the tarball and the checkout into
+  fresh dsh 0.2.2-rc.1 profiles and verifies the composed `# == oceanDive` / `id: oceandive` row.
+
+`.github/workflows/release.yml` runs on `v*` tag pushes (or manually with an existing tag from
+**Actions → Release → Run workflow**): it checks that the tag matches `package.json`, runs the type checks and tests,
+packs `oceanDive-<version>.tgz` with a SHA-256 checksum, and attaches both to the GitHub Release. npm publishing is
+not automated because npm rejects the mixed-case name `oceanDive` for new packages. `.github/dependabot.yml` keeps
+the GitHub Actions and pnpm dependencies updated weekly.
 
 ## Limitations
 

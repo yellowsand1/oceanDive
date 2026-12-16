@@ -1,5 +1,8 @@
 # oceanDive
 
+[![CI](https://github.com/yellowsand1/oceanDive/actions/workflows/ci.yml/badge.svg)](https://github.com/yellowsand1/oceanDive/actions/workflows/ci.yml)
+[![Release](https://github.com/yellowsand1/oceanDive/actions/workflows/release.yml/badge.svg)](https://github.com/yellowsand1/oceanDive/actions/workflows/release.yml)
+
 [English](README.md) | 中文
 
 把 [Freefall](https://github.com/walidboulanouar/freefall)（语音 + 屏幕的 computer-use 代理）接入
@@ -54,7 +57,10 @@ dsh plugin --profile <name> add ./oceanDive
 # 从 `pnpm pack` 生成的 tarball 安装（prepack 会构建 lib/）
 dsh plugin --profile <name> add ./oceanDive-0.1.0.tgz
 
-# 仓库公开后从 GitHub 安装（pnpm 通过 `prepare` 构建）
+# 从 GitHub Release 的预构建 tarball 安装（安装时无需构建）
+dsh plugin --profile <name> add https://github.com/yellowsand1/oceanDive/releases/download/v0.1.0/oceanDive-0.1.0.tgz
+
+# 从 GitHub 安装（pnpm 通过 `prepare` 构建）
 dsh plugin --profile <name> add github:yellowsand1/oceanDive
 ```
 
@@ -225,6 +231,16 @@ FREEFALL_SRC=refs/freefall/src pnpm run oracle   # 默认即 refs/freefall/src
 | `src/service.ts` | `OceanDiveService`（`ctx.oceandive`）：注册、观察图片附件、宿主方法。 |
 | `src/index.ts` | 默认导出服务及公共具名导出。 |
 | `scripts/oracle.py` | 差分 oracle 生成器（运行原始 Python 模块）。 |
+
+## CI 与发布
+
+`.github/workflows/ci.yml` 在推送到 `main`、pull request 以及手动触发时运行：
+
+- **test** — 在 Node 22.19.0 与 Node 24.x 上执行 `pnpm install --frozen-lockfile`、`pnpm run typecheck` 与 `pnpm test`；
+- **oracle** — 用固定提交的 Freefall 0.2.0 重新生成 `tests/fixtures/oracle.json`，若与已提交的夹具不一致则失败；
+- **package** — 运行 `pnpm pack` 并核对 tarball 文件清单，再把 tarball 与本地检出分别安装到全新的 dsh 0.2.2-rc.1 profile，校验合成配置中的 `# == oceanDive` 与 `id: oceandive` 行。
+
+`.github/workflows/release.yml` 在推送 `v*` 标签时触发（也可在 **Actions → Release → Run workflow** 中指定已有标签手动运行）：校验标签与 `package.json` 版本一致，运行类型检查与测试，打包 `oceanDive-<version>.tgz` 及对应的 SHA-256 校验文件，并把两者附到 GitHub Release。由于 npm 不接受新建包使用大小写混合的包名 `oceanDive`，暂未自动化 npm 发布。`.github/dependabot.yml` 每周检查 GitHub Actions 与 pnpm 依赖更新。
 
 ## 限制
 

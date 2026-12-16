@@ -19,3 +19,6 @@ First release.
 - Differential oracle (`scripts/oracle.py`, 1,440 cases) generated from Freefall 0.2.0's Python modules and replayed by
   `tests/oracle.test.ts`; bridge and plugin tests use fake unix/loopback control servers and real Cordis contexts.
 - Configuration: `port`, `socketPath`, `timeoutMs`, `skill`, and `check.{confirmations,threshold,levels,platform,fastPath,timeoutMs}`.
+- GitHub Actions CI (Node 22.19 / 24 tests, Freefall 0.2.0 oracle-drift check, tarball and dsh 0.2.2-rc.1 install smoke
+  checks), a tag-triggered Release workflow that attaches `oceanDive-<version>.tgz` and its SHA-256 checksum to the
+  GitHub Release, and weekly Dependabot updates.

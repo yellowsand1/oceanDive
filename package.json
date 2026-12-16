@@ -25,6 +25,7 @@
     "macos"
   ],
   "type": "module",
+  "packageManager": "pnpm@11.1.2",
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
   "exports": {

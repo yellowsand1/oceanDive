@@ -5,7 +5,8 @@
 
 Before opening a PR that adds it as `data/plugins/yellowsand1__oceanDive.yml`:
 
-1. Push this repository to `https://github.com/yellowsand1/oceanDive` (the URL in the entry).
+1. Push this repository to `https://github.com/yellowsand1/oceanDive` (the URL in the entry). The `tarball` field
+   points at the `v0.1.0` GitHub Release asset built by `.github/workflows/release.yml`.
 2. Add the `dsh-plugin` topic to the repository.
 3. Make sure the repository is at least one day old (CI check) and that `dsh.bundle` stays declared in `package.json`.
 4. Optionally preview locally in an awesome-dsh-plugin checkout:

@@ -1,0 +1,149 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FORCE_COLOR: '1'
+
+jobs:
+  test:
+    name: Test (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22.19.0', '24.x']
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v5.0.0
+        with:
+          version: 11.1.2
+
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm run typecheck
+
+      - name: Test
+        run: pnpm test
+
+      - name: Check whitespace
+        run: git diff --check
+
+  oracle:
+    name: Oracle drift (Freefall 0.2.0)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6.3.0
+        with:
+          python-version: '3.12'
+
+      - name: Fetch Freefall 0.2.0 at the pinned commit
+        run: |
+          mkdir -p refs/freefall
+          git -C refs/freefall init -q
+          git -C refs/freefall remote add origin https://github.com/walidboulanouar/freefall.git
+          git -C refs/freefall fetch --depth 1 origin 49a36d7b450b8f146618f6f240d7ba27dfef876b
+          git -C refs/freefall checkout -q FETCH_HEAD
+
+      - name: Regenerate the differential fixture
+        run: python3 scripts/oracle.py
+
+      - name: Verify the committed fixture is up to date
+        run: git diff --exit-code -- tests/fixtures/oracle.json
+
+  package:
+    name: Package and dsh install smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v5.0.0
+        with:
+          version: 11.1.2
+
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: '24.x'
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Pack and inspect the tarball
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          tarball="oceanDive-${version}.tgz"
+          pnpm pack
+          test -f "$tarball"
+          tar -tzf "$tarball" > "$RUNNER_TEMP/tarball-files.txt"
+          for file in \
+            package/package.json \
+            package/cordis.patch.yml \
+            package/lib/index.js \
+            package/lib/service.js \
+            package/lib/tools.js \
+            package/lib/skill.js \
+            package/lib/core/commands.js \
+            package/src/index.ts \
+            package/docs/reverse-engineering.md \
+            package/README.md \
+            package/README.zh.md \
+            package/LICENSE \
+            package/CHANGELOG.md; do
+            grep -qx "$file" "$RUNNER_TEMP/tarball-files.txt" || { echo "::error::missing $file in $tarball"; exit 1; }
+          done
+          if grep -qE '^package/(refs|node_modules|tests|\.github|contrib)/' "$RUNNER_TEMP/tarball-files.txt"; then
+            echo "::error::$tarball contains files that are not part of the published surface"
+            exit 1
+          fi
+          echo "PACKED_TARBALL=$tarball" >> "$GITHUB_ENV"
+
+      - name: Install dsh 0.2.2-rc.1
+        run: npm install --global @deepseek-ai/dsh@0.2.2-rc.1 --registry=https://registry.npmjs.org
+
+      - name: Install the tarball and the checkout into fresh dsh profiles
+        env:
+          DSH_HOME: ${{ runner.temp }}/dsh-home
+          DSH_TELEMETRY_DISABLED: '1'
+        run: |
+          dsh --version
+          dsh plugin --profile tarball add "./$PACKED_TARBALL"
+          dsh --profile tarball --dump-config > "$RUNNER_TEMP/tarball-dump.yml"
+          grep -q '^# == oceanDive$' "$RUNNER_TEMP/tarball-dump.yml"
+          grep -q '^- id: oceandive$' "$RUNNER_TEMP/tarball-dump.yml"
+          grep -q '^  name: oceanDive$' "$RUNNER_TEMP/tarball-dump.yml"
+          dsh plugin --profile checkout add "$GITHUB_WORKSPACE"
+          dsh --profile checkout --dump-config > "$RUNNER_TEMP/checkout-dump.yml"
+          grep -q '^# == oceanDive$' "$RUNNER_TEMP/checkout-dump.yml"
+          grep -q '^- id: oceandive$' "$RUNNER_TEMP/checkout-dump.yml"
+          grep -q '^  name: oceanDive$' "$RUNNER_TEMP/checkout-dump.yml"
