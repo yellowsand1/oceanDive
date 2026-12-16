@@ -6,9 +6,10 @@ import type {} from '@deepseek-ai/dsh-skill'
 import type {} from '@deepseek-ai/dsh-tools'
 import { OceanDiveClient, type CallOptions } from './bridge.ts'
 import { Config as ConfigSchema, resolveConfig, type OceanDiveConfig, type ResolvedOceanDiveConfig } from './config.ts'
-import { OceanDiveProtocolError } from './errors.ts'
+import { OceanDiveProtocolError, OceanDiveRuntimeError } from './errors.ts'
 import { jpegSize } from './jpeg.ts'
 import { runCheck, runInstant, type CheckParams, type CheckResult, type InstantParams, type InstantResult } from './operations.ts'
+import { BundledRuntime } from './runtime.ts'
 import type { DecisionAnswer, DecisionQuestion, OceanDiveMode, OceanDiveTask } from './protocol.ts'
 import { OCEANDIVE_SKILL } from './skill.ts'
 import { createOceanDiveTools, type OceanDiveToolsHost, type ObservationValue } from './tools.ts'
@@ -33,8 +34,9 @@ function callOptions(signal?: AbortSignal): CallOptions {
 /**
  * Freefall as a dsh capability: one service (\`ctx.oceandive\`) that owns the
  * brain control client, the eleven \`oceandive_*\` model tools and the \`oceandive\`
- * runtime Skill. The brain itself is external; start \`freefall serve\` or the
- * Freefall app on the configured port.
+ * runtime Skill. By default the online tools use the vendored Freefall Python
+ * runtime that this service starts itself; `runtime.backend: 'external'` (or a
+ * `socketPath`) talks to an external Freefall brain instead.
  */
 export class OceanDiveService extends Service implements OceanDiveToolsHost {
   static inject = ['tools', 'skills']
@@ -42,21 +44,55 @@ export class OceanDiveService extends Service implements OceanDiveToolsHost {
 
   readonly config: ResolvedOceanDiveConfig
   readonly client: OceanDiveClient
+  private readonly runtime?: BundledRuntime
 
   constructor(ctx: Context, config: OceanDiveConfig = {}) {
     super(ctx, 'oceandive')
     this.config = resolveConfig(config)
-    this.client = new OceanDiveClient({
-      port: this.config.port,
-      ...(this.config.socketPath === undefined ? {} : { socketPath: this.config.socketPath }),
-      timeoutMs: this.config.timeoutMs,
-    })
+    if (this.config.runtime.backend === 'bundled') {
+      const runtimeConfig = this.config.runtime
+      this.runtime = new BundledRuntime({
+        dir: runtimeConfig.dir,
+        python: runtimeConfig.python,
+        bootstrap: runtimeConfig.bootstrap,
+        allowDrive: runtimeConfig.allowDrive,
+        confirmations: runtimeConfig.confirmations,
+        ...(runtimeConfig.provider === undefined ? {} : { provider: runtimeConfig.provider }),
+        ...(runtimeConfig.decider === undefined ? {} : { decider: runtimeConfig.decider }),
+      })
+      this.client = new OceanDiveClient({ socketPath: this.runtime.endpointPath, timeoutMs: this.config.timeoutMs })
+      const runtime = this.runtime
+      ctx.effect(() => {
+        // Start with the plugin; bootstrap/startup failures surface on the first online tool call.
+        void runtime.ensureStarted().catch(() => {})
+        return () => { void runtime.stop() }
+      }, 'oceanDive: bundled runtime')
+    } else {
+      this.client = new OceanDiveClient({
+        port: this.config.port,
+        ...(this.config.socketPath === undefined ? {} : { socketPath: this.config.socketPath }),
+        timeoutMs: this.config.timeoutMs,
+      })
+    }
     for (const tool of createOceanDiveTools(this)) {
       ctx.effect(() => ctx.tools.register(tool), `oceanDive: tool ${tool.name}`)
     }
     if (this.config.skill) {
       ctx.effect(() => ctx.skills.register(OCEANDIVE_SKILL), 'oceanDive: skill oceandive')
     }
+  }
+
+  /** Make sure the bundled runtime is ready, then return the control client. */
+  private async onlineClient(): Promise<OceanDiveClient> {
+    if (this.runtime !== undefined) {
+      try {
+        await this.runtime.ensureStarted()
+      } catch (error) {
+        if (error instanceof OceanDiveRuntimeError) throw error
+        throw new OceanDiveRuntimeError(error instanceof Error ? error.message : String(error), { cause: error })
+      }
+    }
+    return this.client
   }
 
   /**
@@ -66,7 +102,8 @@ export class OceanDiveService extends Service implements OceanDiveToolsHost {
    */
   async observe(options: ObserveOptions = {}): Promise<ObservationValue> {
     const includeImage = options.includeImage ?? true
-    const raw = await this.client.observe(callOptions(options.signal))
+    const client = await this.onlineClient()
+    const raw = await client.observe(callOptions(options.signal))
     const bytes = Buffer.from(raw.jpeg, 'base64')
     const size = jpegSize(bytes)
     if (size === null) {
@@ -106,12 +143,12 @@ export class OceanDiveService extends Service implements OceanDiveToolsHost {
 
   /** Run validated command lines in order through the brain's safety gate and current mode. */
   async act(lines: string[], signal?: AbortSignal): Promise<string[]> {
-    return this.client.act(lines, callOptions(signal))
+    return (await this.onlineClient()).act(lines, callOptions(signal))
   }
 
   /** Match and plan an instant command; uses explicit frame size or the brain's newest frame. */
   async instant(params: InstantParams): Promise<InstantResult> {
-    return runInstant(params, async (signal) => (await this.client.observe(callOptions(signal))).jpeg)
+    return runInstant(params, async (signal) => (await (await this.onlineClient()).observe(callOptions(signal))).jpeg)
   }
 
   /** Offline safety pre-check with the local heuristic decider. */
@@ -121,7 +158,7 @@ export class OceanDiveService extends Service implements OceanDiveToolsHost {
 
   /** Ask the brain's decision backend typed questions about the current frame. */
   async decide(questions: DecisionQuestion[], signal?: AbortSignal): Promise<DecisionAnswer[]> {
-    return this.client.decide(questions, callOptions(signal))
+    return (await this.onlineClient()).decide(questions, callOptions(signal))
   }
 
   /** Start a task in the given (or the app's current) mode. */
@@ -129,17 +166,17 @@ export class OceanDiveService extends Service implements OceanDiveToolsHost {
     args: { text: string; mode?: OceanDiveMode | null; provider?: string | null; decider?: string | null },
     signal?: AbortSignal,
   ): Promise<OceanDiveTask> {
-    return this.client.runTask(args, callOptions(signal))
+    return (await this.onlineClient()).runTask(args, callOptions(signal))
   }
 
   /** Look up one task by numeric id. */
   async taskStatus(id: number, signal?: AbortSignal): Promise<OceanDiveTask> {
-    return this.client.taskStatus(id, callOptions(signal))
+    return (await this.onlineClient()).taskStatus(id, callOptions(signal))
   }
 
   /** List the brain's tasks. */
   async tasks(signal?: AbortSignal): Promise<OceanDiveTask[]> {
-    return this.client.tasks(callOptions(signal))
+    return (await this.onlineClient()).tasks(callOptions(signal))
   }
 
   /** Hand one short mouse step to Freefall's pointer lane as a \`point "..."\` command line. */
@@ -150,11 +187,11 @@ export class OceanDiveService extends Service implements OceanDiveToolsHost {
 
   /** Stop the current task and cancel pending commands. */
   async stop(signal?: AbortSignal): Promise<{ stopped: true }> {
-    return this.client.stop(callOptions(signal))
+    return (await this.onlineClient()).stop(callOptions(signal))
   }
 
   /** Switch the brain's input mode while idle. */
   async setMode(mode: OceanDiveMode, signal?: AbortSignal): Promise<{ mode: string }> {
-    return this.client.setMode(mode, callOptions(signal))
+    return (await this.onlineClient()).setMode(mode, callOptions(signal))
   }
 }

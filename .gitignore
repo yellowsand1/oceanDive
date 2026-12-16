@@ -4,3 +4,6 @@ lib
 .oracle-cache
 .DS_Store
 /refs
+__pycache__/
+*.pyc
+.venv-runtime/

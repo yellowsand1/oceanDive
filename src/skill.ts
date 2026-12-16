@@ -9,9 +9,10 @@ export const OCEANDIVE_SKILL_NAME = 'oceandive'
 export const OCEANDIVE_SKILL_CONTENT = `# oceanDive
 
 oceanDive connects DeepSeek Harness to Freefall, a voice-and-screen agent running on
-the user's computer. The plugin talks to a running Freefall brain (the same local
-control channel \`freefall mcp\` uses). The Freefall app captures the screen and
-executes mouse and keyboard input; the brain plans, gates and audits every action.
+the user's computer. By default the plugin starts its own bundled Freefall Python
+runtime (the vendored brain with local screen capture and input backend) and talks to
+it over Freefall's local control channel. An existing Freefall brain/app can be used
+instead with runtime.backend "external" or a socketPath.
 
 Use oceanDive when the user asks you to look at or operate what is on screen and a
 narrower tool (a shell command, an API, a file edit) cannot do it.
@@ -90,12 +91,15 @@ Notes:
 ## Modes
 
 - \`dry-run\`: plans and reports what would happen; injects nothing.
-- \`background\`: acts in the user's apps without moving the pointer. The app default.
-- \`drive\`: real mouse and keyboard. Requires explicit consent granted in the app.
+- \`background\`: acts in the user's apps without moving the pointer; needs a connected
+  Freefall app client (external brain).
+- \`drive\`: real mouse and keyboard. Requires explicit consent: \`runtime.allowDrive: true\`
+  for the bundled runtime, or Drive permission in the Freefall app for an external brain.
 - \`guide\`: explains, points and draws; never acts.
 
-Change mode only while idle with \`oceandive_set_mode\`. Only the app can grant
-drive consent; never try to work around a mode refusal.
+Change mode only while idle with \`oceandive_set_mode\`. The bundled runtime offers
+dry-run, drive (with runtime.allowDrive) and guide; background needs the Freefall app
+client. Never try to work around a mode refusal.
 
 ## Safety
 
@@ -103,6 +107,10 @@ drive consent; never try to work around a mode refusal.
   Sending messages or email, deleting, purchases and payments, and credentials
   ask first (unless the user turned confirmations off); destructive shell commands,
   quitting or closing apps and similar rules can be denied outright.
+- The bundled runtime has no interactive confirmation prompt: with
+  \`runtime.confirmations\` true (the default) a line the gate would ask about is denied
+  with "(not confirmed)"; with confirmations off, Freefall's confirmations-off rules
+  apply (quit/close shortcuts still ask and are denied).
 - If a line is denied or not confirmed, do not rephrase it to get around the gate.
   Report what happened and ask the user.
 - Never ask the user for a password, verification code or payment details in an
@@ -134,17 +142,21 @@ Ask about the current screen; it never acts.
 ## Offline behaviour
 
 \`oceandive_check\` and \`oceandive_instant\` (with explicit width/height) work without
-a brain. The other tools need the Freefall brain and a connected app session. If a
-tool reports OCEANDIVE_OFFLINE, tell the user to start \`freefall serve\` or open the
-Freefall app (which starts its own brain), and check that the plugin's \`port\`
-matches the brain.
+any runtime. The other tools use the Freefall runtime, which the plugin starts by
+default from its vendored copy (the first start creates a private Python virtual
+environment from the bundled pinned requirements). If a tool reports OCEANDIVE_RUNTIME,
+tell the user the bundled runtime could not start and include the message (usually
+Python 3.11+ missing or dependency installation failed). With runtime.backend
+"external", the tools need an external Freefall brain and a connected app session; an
+OCEANDIVE_OFFLINE error means starting \`freefall serve\` or the Freefall app and
+checking the plugin's \`port\`.
 `
 
 /** Runtime Skill registration for `ctx.skills.register`. */
 export const OCEANDIVE_SKILL: SkillRegistration = {
   name: OCEANDIVE_SKILL_NAME,
   description:
-    'Observe the user\'s screen and operate it through a running Freefall brain: command lines, instant commands, safety pre-checks, typed decisions and planner tasks.',
+    'Observe the user\'s screen and operate it through Freefall (bundled runtime by default): command lines, instant commands, safety pre-checks, typed decisions and planner tasks.',
   whenToUse: 'When the user asks to look at or control what is on screen through Freefall with oceanDive.',
   source: 'runtime',
   content: OCEANDIVE_SKILL_CONTENT,

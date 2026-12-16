@@ -1,7 +1,7 @@
 {
   "name": "oceanDive",
-  "version": "0.1.0",
-  "description": "oceanDive: Freefall screen-agent capabilities for DeepSeek Harness: observe the screen, run Freefall command lines through its safety gate, match instant commands, ask typed decisions, and drive Freefall tasks and the pointer lane through a running Freefall brain.",
+  "version": "0.2.0",
+  "description": "oceanDive: Freefall screen-agent capabilities for DeepSeek Harness: observe the screen, run Freefall command lines through its safety gate, match instant commands, ask typed decisions, and drive Freefall tasks and the pointer lane through a bundled Freefall Python runtime or a running Freefall brain.",
   "license": "MIT",
   "author": "yellowsand1",
   "repository": {
@@ -39,6 +39,8 @@
   "files": [
     "lib",
     "src",
+    "python",
+    "vendor/freefall",
     "cordis.patch.yml",
     "docs",
     "README.md",
@@ -53,7 +55,8 @@
     "test": "pnpm run build && vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "oracle": "python3 scripts/oracle.py"
+    "oracle": "python3 scripts/oracle.py",
+    "test:runtime": "node scripts/runtime-smoke.mjs"
   },
   "engines": {
     "node": "^22.19.0 || >=24.0.0",

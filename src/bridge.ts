@@ -70,9 +70,9 @@ function remoteError(remote: string): OceanDiveRemoteError {
     case 'unknown task':
       return new OceanDiveRemoteError(remote, `${remote}: call oceandive_tasks to list the task ids the brain knows`)
     case 'drive requires explicit app consent':
-      return new OceanDiveRemoteError(remote, `${remote}: only the Freefall app can grant Drive; ask the user to choose Drive there, or use background, dry-run or guide`)
+      return new OceanDiveRemoteError(remote, `${remote}: grant Drive with runtime.allowDrive: true in the oceanDive config (bundled runtime) or choose Drive in the Freefall app (external brain); otherwise use dry-run or guide`)
     case 'mode unavailable on this client':
-      return new OceanDiveRemoteError(remote, `${remote}: the connected Freefall client does not offer that mode; check which modes the app enables`)
+      return new OceanDiveRemoteError(remote, `${remote}: the connected Freefall client does not offer that mode (the bundled runtime offers dry-run, drive and guide; background needs the Freefall app client or an external brain)`)
     default:
       return new OceanDiveRemoteError(remote)
   }

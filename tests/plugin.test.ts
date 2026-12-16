@@ -615,7 +615,7 @@ describe('task tools: oceandive_run_task, oceandive_task_status, oceandive_tasks
 
     const denied = await run(mounted, 'oceandive_set_mode', { mode: 'drive' }).catch((e: unknown) => e)
     expect(denied).toBeInstanceOf(OceanDiveRemoteError)
-    expect((denied as Error).message).toMatch(/only the Freefall app can grant Drive/)
+    expect((denied as Error).message).toMatch(/runtime\.allowDrive/)
   })
 
   it('validates run_task text and provider/decider overrides', async () => {

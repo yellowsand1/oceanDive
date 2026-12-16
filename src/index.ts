@@ -8,14 +8,16 @@ export { OceanDiveService } from './service.ts'
 export type { ObserveOptions } from './service.ts'
 
 export {
-  CHECK_PLATFORMS, Config, DEFAULT_CHECK_CONFIG, DEFAULT_TIMEOUT_MS, resolveConfig,
+  CHECK_PLATFORMS, Config, DEFAULT_CHECK_CONFIG, DEFAULT_TIMEOUT_MS, RUNTIME_BACKENDS, defaultRuntimeDir, resolveConfig,
 } from './config.ts'
 export type {
-  CheckPlatform, OceanDiveCheckConfig, OceanDiveConfig, ResolvedOceanDiveCheckConfig, ResolvedOceanDiveConfig,
+  CheckPlatform, OceanDiveCheckConfig, OceanDiveConfig, OceanDiveRuntimeConfig, ResolvedOceanDiveCheckConfig,
+  ResolvedOceanDiveConfig, ResolvedOceanDiveRuntimeConfig, RuntimeBackend,
 } from './config.ts'
 
 export {
-  OceanDiveError, OceanDiveOfflineError, OceanDiveProtocolError, OceanDiveRemoteError, OceanDiveTimeoutError,
+  OceanDiveError, OceanDiveOfflineError, OceanDiveProtocolError, OceanDiveRemoteError, OceanDiveRuntimeError,
+  OceanDiveTimeoutError,
 } from './errors.ts'
 export type { OceanDiveErrorCode } from './errors.ts'
 
@@ -29,6 +31,9 @@ export type {
 
 export { OceanDiveClient } from './bridge.ts'
 export type { CallOptions, OceanDiveClientOptions, RunTaskArgs } from './bridge.ts'
+
+export { BundledRuntime, bundledEndpointPath } from './runtime.ts'
+export type { BundledRuntimeOptions } from './runtime.ts'
 
 export { jpegSize } from './jpeg.ts'
 export type { JpegSize } from './jpeg.ts'

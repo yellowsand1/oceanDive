@@ -108,7 +108,7 @@ describe('OceanDiveClient over a unix control socket', () => {
     expect(await client.tasks()).toEqual([{ task_id: 1, title: 'Old', state: 'done', notes: [], origin: 'user' }])
     expect(await client.stop()).toEqual({ stopped: true })
     expect(await client.setMode('guide')).toEqual({ mode: 'guide' })
-    await expect(client.setMode('drive')).rejects.toThrowError(/only the Freefall app can grant Drive/)
+    await expect(client.setMode('drive')).rejects.toThrowError(/runtime\.allowDrive/)
     // The request is sent even when the brain rejects it.
     expect(brain.requests.at(-1)).toEqual({ op: 'set_mode', mode: 'drive' })
   })

@@ -1,7 +1,20 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-16)
 
+- **Bundled Freefall runtime (default)**: Freefall 0.2.0's Python brain source is vendored unmodified under
+  `vendor/freefall/` (MIT, pinned `requirements-runtime.txt`) and started by the plugin through
+  `python/oceandive_runtime.py`, so no separate Freefall installation or app is needed. `src/runtime.ts`
+  (`BundledRuntime`) bootstraps a managed Python 3.11+ virtual environment under `runtime.dir` and supervises the
+  runtime process on a private local control endpoint. `runtime.backend: external` (or a `socketPath`) keeps using an
+  existing Freefall brain/app; the control protocol is unchanged.
+- Runtime configuration: `runtime.{backend, python, dir, bootstrap, allowDrive, confirmations, provider, decider}` and
+  new `OCEANDIVE_RUNTIME` error code for bootstrap/startup failures. The bundled runtime offers `dry-run`, `drive`
+  (requires `runtime.allowDrive: true`) and `guide`; lines the gate would ask about are denied while
+  `runtime.confirmations` is true.
+- `tests/runtime.test.ts` covers the supervisor with a fake interpreter, and `scripts/runtime-smoke.mjs`
+  (`pnpm run test:runtime`) exercises the real vendored runtime on a still frame and a recording input backend; a
+  `runtime` CI job runs it on Python 3.11.
 - Real dsh integration check (`scripts/dsh-integration.mjs` + `tests/dsh/probe.mjs`) wired into CI: boots a web
   profile on dsh 0.2.2-rc.1, drives all eleven `oceandive_*` tools through `ctx.tools.execute` against a fake control
   socket, and checks the image attachment and schema rejections.

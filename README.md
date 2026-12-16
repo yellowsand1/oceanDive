@@ -9,10 +9,13 @@ A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`) pl
 [Freefall](https://github.com/walidboulanouar/freefall) — a voice-and-screen computer-use agent — into Harness as a
 service, eleven model-facing tools and a runtime Skill.
 
-The plugin talks to a running **Freefall brain** over the same owner-only local control channel that Freefall's own
-`freefall mcp` server uses, so the Freefall app stays the thing that captures the screen and injects mouse and keyboard
-input. Freefall's pure logic (command grammar, drawing grammar, instant commands, the offline decision heuristic, the
-safety gate and the stream guard) is ported to TypeScript, which lets two tools work without a brain at all:
+By default the plugin starts its own **bundled Freefall runtime**: a vendored copy of Freefall 0.2.0's Python brain
+(plus its local screen capture and input backends), launched on a private local control channel. No separate Freefall
+installation or app is needed; the first start creates a private Python virtual environment from the vendored pinned
+requirements. Set `runtime.backend: external` (or a `socketPath`) to use an existing Freefall brain/app through the
+same owner-only channel `freefall mcp` uses instead. Freefall's pure logic (command grammar, drawing grammar, instant
+commands, the offline decision heuristic, the safety gate and the stream guard) is ported to TypeScript, which lets
+two tools work without any runtime at all:
 
 - **`oceandive_check`** previews the safety gate's verdicts for command lines offline;
 - **`oceandive_instant`** matches short phrases ("scroll down", "zoom in", "type hello") and plans their command lines.
@@ -23,7 +26,7 @@ safety gate and the stream guard) is ported to TypeScript, which lets two tools 
 
 One bundle row (`id: oceandive`) mounts a Cordis service `ctx.oceandive`, eleven tools and one runtime Skill.
 
-| Tool | Needs a brain? | What it does |
+| Tool | Needs the runtime? | What it does |
 |---|---|---|
 | `oceandive_observe` | yes | Newest screen frame as a JPEG image attachment plus frame size in pixels, seq, label, input mode and tasks. Read-only. |
 | `oceandive_act` | yes | Runs Freefall command lines in order through the brain's safety gate and current input mode; returns one result string per line. |
@@ -35,28 +38,32 @@ One bundle row (`id: oceandive`) mounts a Cordis service `ctx.oceandive`, eleven
 | `oceandive_tasks` | yes | Lists the brain's tasks. |
 | `oceandive_point` | yes | Hands one short mouse step (e.g. `Click the "Apply" button`) to Freefall's optional pointer lane (Dexter). |
 | `oceandive_stop` | yes | Cancels the current task and pending commands. |
-| `oceandive_set_mode` | yes | Switches `dry-run`, `background`, `drive` or `guide` while idle. |
+| `oceandive_set_mode` | yes | Switches modes while idle: `dry-run`, `drive` (bundled runtime with `runtime.allowDrive: true`, or app consent), `guide`; `background` needs the Freefall app client. |
 
 The **runtime Skill** `oceandive` (`source: 'runtime'`, can be disabled with `skill: false`) teaches the model the loop
 (observe → choose the smallest mechanism → check risky lines → act or run a task → verify), the full command grammar,
 the input modes and the safety rules.
 
-Nothing here is a second implementation of the Freefall app: the plugin never injects input itself. `oceandive_act`,
-`oceandive_point`, `oceandive_decide`, the task tools and mode switching all go through the brain, so they obey the
-modes, confirmations and rules of the connected app.
+The plugin never bypasses Freefall's gate or posts OS events on its own. With the bundled runtime, Freefall's local
+`Session` plans, gates and audits every line and Freefall's own capture/input backends act on this computer; `drive`
+mode needs explicit `runtime.allowDrive: true`. With an external brain, the Freefall app stays the client that captures
+the screen and injects input, and all tools obey the modes, confirmations and rules of the connected app.
 
 ## Requirements
 
 - **DeepSeek Harness** `0.2.2-rc.1` or newer (`engines.dsh: >=0.2.2-rc.1 <0.4.0-0`; peer ranges cover the 0.3.0
   pre-releases too). See [Compatibility and testing status](#compatibility-and-testing-status).
 - **Node.js** `^22.19.0 || >=24.0.0` (the range dsh itself supports).
-- **Freefall brain** for the online tools: Freefall `0.2.x` started with `freefall serve` (the macOS app starts its
-  own brain and connects to `ws://127.0.0.1:8765/v1/session` by default). The brain must be reachable on the plugin's
-  configured port and a Freefall client (the app) must be connected to it.
-- No Python at runtime. Python 3 is only needed to regenerate the differential-testing fixture from Freefall's source
-  (`pnpm run oracle`).
+- **Python 3.11+** for the online tools with the bundled runtime (the default). On first start the plugin creates a
+  private virtual environment under `runtime.dir` and installs the vendored pinned requirements
+  (`vendor/freefall/requirements-runtime.txt`, including pyobjc frameworks on macOS); this needs network access once.
+- **External Freefall brain** only when `runtime.backend: external` (or `socketPath` is set): Freefall `0.2.x` started
+  with `freefall serve` (or the macOS app's own brain), reachable on the configured port, with a Freefall client
+  connected. Freefall 0.2.0's source is vendored under `vendor/freefall/` (MIT) and launched by the plugin.
+- Python 3.11 is also used to regenerate the differential-testing fixture from Freefall's source (`pnpm run oracle`).
 
-The offline tools (`oceandive_check`, and `oceandive_instant` when `width` and `height` are passed) work without a brain.
+The offline tools (`oceandive_check`, and `oceandive_instant` when `width` and `height` are passed) work without any
+runtime or Python.
 
 ## Install
 
@@ -67,10 +74,10 @@ Into a dsh profile (the same mechanism as any bundle):
 dsh plugin --profile <name> add ./oceanDive
 
 # from a tarball built with `pnpm pack` (prepack builds lib/)
-dsh plugin --profile <name> add ./oceanDive-0.1.0.tgz
+dsh plugin --profile <name> add ./oceanDive-0.2.0.tgz
 
 # from the prebuilt GitHub Release tarball (no build step on install)
-dsh plugin --profile <name> add https://github.com/yellowsand1/oceanDive/releases/download/v0.1.0/oceanDive-0.1.0.tgz
+dsh plugin --profile <name> add https://github.com/yellowsand1/oceanDive/releases/download/v0.2.0/oceanDive-0.2.0.tgz
 
 # from GitHub (pnpm builds it through `prepare`)
 dsh plugin --profile <name> add github:yellowsand1/oceanDive
@@ -111,6 +118,12 @@ patch replaces the row's whole `config`, so restate any keys you keep:
     port: 8765
     timeoutMs: 120000
     skill: true
+    runtime:
+      backend: bundled
+      python: python3
+      bootstrap: true
+      allowDrive: false
+      confirmations: true
     check:
       confirmations: true
       threshold: 0.6
@@ -123,9 +136,17 @@ patch replaces the row's whole `config`, so restate any keys you keep:
 | Key | Default | Meaning |
 |---|---|---|
 | `port` | `8765` | Port of the Freefall brain (its WebSocket endpoint `ws://127.0.0.1:<port>/v1/session` and its control channel). Integer 1–65535. |
-| `socketPath` | unset | Override the control endpoint: a unix socket path on POSIX, or the brain endpoint JSON file on Windows. Mostly useful for tests or non-standard layouts. |
+| `socketPath` | unset | Override the control endpoint with an external brain: a unix socket path on POSIX, or the brain endpoint JSON file on Windows. Forces `runtime.backend: external`. |
 | `timeoutMs` | `120000` | Milliseconds to wait for one control response from the brain. |
 | `skill` | `true` | Register the `oceandive` runtime Skill. The tools are always registered. |
+| `runtime.backend` | `bundled` | `bundled` starts the vendored Freefall Python runtime with the plugin; `external` uses an existing Freefall brain (`socketPath` forces external). |
+| `runtime.python` | `python3` | Python 3.11+ interpreter used to create the managed virtual environment (or the prepared interpreter when `bootstrap` is false). |
+| `runtime.dir` | `$DSH_HOME/oceandive/runtime` or `~/.cache/oceanDive/runtime` | Managed directory for the venv, runtime log and control endpoint. |
+| `runtime.bootstrap` | `true` | Create/update the managed venv from `vendor/freefall/requirements-runtime.txt` on first start. |
+| `runtime.allowDrive` | `false` | Allow Freefall `drive` mode (real pointer and keyboard input) in the bundled runtime. |
+| `runtime.confirmations` | `true` | Bundled runtime: `true` denies lines the gate would ask about (`(not confirmed)`); `false` applies Freefall's confirmations-off rules (quit/close still denied). |
+| `runtime.provider` | unset | Optional planner provider override for `run_task`, e.g. `openrouter:google/gemini-3.1-flash-lite`; Freefall's env vars and config still apply. |
+| `runtime.decider` | unset | Optional decision backend override for `decide` and the gate, e.g. `local` or `openai:gpt-6-luna` (falls back to `local` without a key). |
 | `check.confirmations` | `true` | Offline check: whether risky actions would ask for confirmation. |
 | `check.threshold` | `0.6` | Offline check: risk score (0–1) at or above which an action asks. |
 | `check.levels` | `5` | Offline check: number of risk levels (2–10). |
@@ -138,7 +159,9 @@ Every tool call may override the check defaults for that call: `oceandive_check`
 
 ## Use
 
-Start the brain and connect the app, or let the app start its own brain (default port 8765):
+With the default bundled runtime, no setup is needed: the plugin starts its runtime itself and the first start may
+take a moment while it installs the pinned Python dependencies into its private venv. To use an external Freefall brain
+instead (`runtime.backend: external` or `socketPath`), start it and connect the app (default port 8765):
 
 ```sh
 freefall serve --provider openrouter:anthropic/claude-haiku-5.5 --decider openai:gpt-6-luna
@@ -219,31 +242,36 @@ reason) and `oceandive_instant` never produces them.
   fields for each kind are sent to the brain. Answers come back normalized (`probability`, `choice`,
   `probabilities`, `score`, `latency_ms`, `backend`, `confidence`).
 - **`oceandive_run_task`** (`text`, optional `mode`, `provider`, `decider`) calls the brain's `run_task`; the brain
-  picks a routine or instant command when it can, else plans with its model. `drive` requires consent granted in the
-  app. `provider`/`decider` are `vendor:model` strings such as `openrouter:anthropic/claude-haiku-5.5`, `fake:demo` or
-  `local`.
+  picks a routine or instant command when it can, else plans with its model. `drive` requires `runtime.allowDrive: true`
+  (bundled runtime) or consent granted in the app (external brain). `provider`/`decider` are `vendor:model` strings
+  such as `openrouter:anthropic/claude-haiku-5.5`, `fake:demo` or `local`. A non-instant task needs an API key for the
+  planner provider configured for Freefall (for example `OPENROUTER_API_KEY`, or `runtime.provider`).
 - **`oceandive_task_status`** (`task_id`) / **`oceandive_tasks`** return normalized tasks
   (`task_id`, `title`, `state`, `notes`, `origin`).
 - **`oceandive_point`** (`instruction`) sends one `point "..."` line through `act`, escaping `\` and `"` exactly like
   `freefall mcp`'s `freefall_point`. It needs the brain started with `FREEFALL_POINTER` and a client capturing one
   target app.
-- **`oceandive_stop`** calls the brain's `stop`; **`oceandive_set_mode`** (`mode`) calls `set_mode` while idle. Only the
-  app can grant `drive` consent. Errors from the brain are surfaced with extra hints for common cases (unknown task,
-  drive consent, unavailable mode).
+- **`oceandive_stop`** calls the brain's `stop`; **`oceandive_set_mode`** (`mode`) calls `set_mode` while idle. The
+  bundled runtime offers `dry-run`, `drive` (only with `runtime.allowDrive: true`) and `guide`; `background` needs the
+  Freefall app client. Errors from the brain are surfaced with extra hints for common cases (unknown task, drive
+  consent, unavailable mode).
 
 ## Safety and privacy
 
-- The plugin only talks to the Freefall brain over its local control channel: a unix socket under `~/.freefall/`
-  (directory mode `0700`, owner-only) on POSIX, or a loopback TCP port guarded by a random per-run token read from
-  `~/.freefall/control-<port>.json` on Windows. It makes no network requests and has no telemetry.
+- The plugin only talks to Freefall over a local control channel: with the bundled runtime a unix socket under the
+  private `runtime.dir` (directory mode `0700`) on POSIX, or a loopback TCP port guarded by a random per-run token in
+  `runtime.dir/control.json` on Windows; with an external brain the endpoint under `~/.freefall/` as before. The plugin
+  makes no network requests itself and has no telemetry. The bundled runtime's first bootstrap downloads pinned Python
+  wheels from PyPI, and Freefall's planner/decider providers make requests according to your configuration.
 - Screen frames leave the machine only through Freefall itself, according to Freefall's own settings and the model
   provider you configured there. This plugin sends an observed frame only to dsh's attachment store (when the
   attachments service is present) so the model can see it as a tool result image.
 - The plugin never reads, stores or asks for credentials. Freefall's gate and command parser refuse overlay text that
   asks for passwords or codes; password and secure fields are Freefall's business and are never read by this plugin.
-- `oceandive_act` and `oceandive_point` go through the brain's real safety gate, current mode and app-side
-  confirmations. `oceandive_check` is a local heuristic preview (offline `LocalDecider`), not an authorization: do not
-  treat `allow` from `oceandive_check` as permission to bypass a brain refusal or a confirmation prompt.
+- `oceandive_act` and `oceandive_point` go through the brain's real safety gate, current mode and confirmations
+  (app-side with an external brain; with the bundled runtime a line the gate would ask about is denied unless
+  `runtime.confirmations` is false). `oceandive_check` is a local heuristic preview (offline `LocalDecider`), not an
+  authorization: do not treat `allow` from `oceandive_check` as permission to bypass a brain refusal or a confirmation.
 - If a line is denied or not confirmed, report it and ask the user. Esc twice is Freefall's kill switch; the user's
   own input always wins in drive and dry-run modes.
 - Tool failures keep the brain's original error text (and hints where the plugin adds them). Cancellation through
@@ -256,18 +284,26 @@ reason) and `oceandive_instant` never produces them.
   `@deepseek-ai/cordis ^4.1.0` and `@deepseek-ai/schemastery ^3.19.0`. `dsh.compatibility` lists `0.2.2-rc.1` and
   `0.3.0-rc.2` as compatible.
 - **Actually exercised here (dsh 0.2.2-rc.1, Node 24.14)**: installed the bundle into a temporary profile with
-  `dsh plugin add` both from the local checkout and from the packed `oceanDive-0.1.0.tgz`, confirmed `--dump-config`
-  shows the layer, booted the web profile with the plugin and a probe plugin, and saw `ctx.oceandive`, the eleven tools
-  and the `oceandive` runtime Skill registered. The probe also executed `oceandive_check`, `oceandive_observe`,
-  `oceandive_instant`, `oceandive_act` and invalid-argument calls through dsh's real tool executor (argument validation,
-  canonical output validation, content rendering) against a fake control server.
+  `dsh plugin add` both from the local checkout and from the packed tarball, confirmed `--dump-config` shows the layer,
+  booted the web profile with the plugin and a probe plugin, and saw `ctx.oceandive`, the eleven tools and the
+  `oceandive` runtime Skill registered. The probe also executed the tools through dsh's real tool executor (argument
+  validation, canonical output validation, content rendering) against a fake control server, and separately with the
+  plugin's bundled runtime (still frame + recording input backend, `runtime.allowDrive: true`, `confirmations` off)
+  including recorded pointer/keyboard events and an instant task. The default managed-venv bootstrap was run once with
+  a real Python 3.11 here (pip install into `runtime.dir/venv`).
 - **dsh 0.3.0-rc.2**: the APIs this plugin uses (`defineTool`, `ToolDefinition.output`, `validateJsonSchemaValue` is
   used only in tests, `SkillRegistration`, `AttachmentStore.saveImage`, Cordis `Service`/`Context`) were checked
   against the 0.3.0-rc.2 source tree, but that release was not booted here.
-- **Freefall brain**: no Freefall installation was available in the build environment, so the plugin was not run
-  against a live brain/app. The wire protocol was taken from Freefall 0.2.0's `mcp/__init__.py` (`Bridge`) and
-  `server/session.py` (`Session.call`), and the tests drive fake unix-socket and loopback-token servers that speak
-  that protocol, including `{offline: true}`, `{error: ...}`, malformed replies, timeouts and aborts.
+- **Bundled runtime**: Freefall 0.2.0's Python source is vendored under `vendor/freefall/` and started by
+  `python/oceandive_runtime.py`. Automated tests use a still capturer and a recording input backend and cover observe,
+  act (dry-run and drive planning, gate and recorded events), decide, instant run_task, tasks, modes, confirmations and
+  drive consent. Real ScreenCaptureKit capture through the bundled runtime was verified on macOS; real OS input
+  injection through Quartz/Win32 was not exercised by automated tests (events were recorded instead), and Windows was
+  not booted.
+- **External brain**: the control protocol is taken from Freefall 0.2.0's `mcp/__init__.py` (`Bridge`) and
+  `server/session.py` (`Session.call`), and tests drive fake unix-socket and loopback-token servers that speak that
+  protocol, including `{offline: true}`, `{error: ...}`, malformed replies, timeouts and aborts. No live Freefall app
+  was available.
 - **Windows**: the endpoint-file + token path and TCP transport are implemented and tested with a fake loopback
   server (running on macOS with `platform: 'win32'`); not run on a real Windows host.
 
@@ -279,6 +315,16 @@ pnpm run build          # tsc -> lib/
 pnpm test               # build + vitest
 pnpm run typecheck
 pnpm run oracle         # regenerate tests/fixtures/oracle.json from Freefall's Python source
+pnpm run test:runtime   # vendored Freefall runtime smoke test (needs Python 3.11+ and requirements-runtime.txt)
+```
+
+The runtime smoke test uses a still frame and a recording input backend, so it never touches the real screen or posts
+OS input events. To prepare an interpreter for it:
+
+```sh
+python3.11 -m venv .venv-runtime
+.venv-runtime/bin/pip install -r vendor/freefall/requirements-runtime.txt
+OCEANDIVE_PYTHON=.venv-runtime/bin/python pnpm run test:runtime
 ```
 
 The differential oracle regenerates itself from a Freefall checkout:
@@ -323,7 +369,11 @@ Source layout:
 | `src/skill.ts` | The `oceandive` runtime Skill content. |
 | `src/service.ts` | `OceanDiveService` (`ctx.oceandive`): registration, observation image attachment, host methods. |
 | `src/index.ts` | Default service export plus public named exports. |
+| `src/runtime.ts` | `BundledRuntime`: managed venv bootstrap, spawns the vendored runtime, waits for its endpoint, stops it. |
+| `python/oceandive_runtime.py` | Local Freefall runtime shim: Freefall `Session` + local capture/input backends behind the control protocol. |
+| `vendor/freefall/` | Vendored Freefall 0.2.0 Python brain (MIT), pinned `requirements-runtime.txt` and attribution. |
 | `scripts/oracle.py` | Differential oracle generator (runs the original Python modules). |
+| `scripts/runtime-smoke.mjs` | Smoke test for the vendored runtime with a still frame and recorded input. |
 | `scripts/dsh-integration.mjs`, `tests/dsh/probe.mjs` | Real dsh integration check: boots a web profile with a fake brain socket and exercises every tool. |
 
 ## CI and releases
@@ -333,10 +383,14 @@ Source layout:
 - **test** — `pnpm install --frozen-lockfile`, `pnpm run typecheck` and `pnpm test` on Node 22.19.0 and 24.x;
 - **oracle** — regenerates `tests/fixtures/oracle.json` from Freefall 0.2.0 at a pinned commit and fails if the
   committed fixture has drifted;
-- **package** — runs `pnpm pack`, checks the tarball file list, installs both the tarball and the checkout into fresh
-  dsh 0.2.2-rc.1 profiles to verify the composed `# == oceanDive` / `id: oceandive` row, then boots a web profile with
-  a probe plugin and a fake brain Unix socket and drives all eleven tools (plus image attachment and schema rejection
-  checks) through the real `ctx.tools.execute`.
+- **runtime** — installs `vendor/freefall/requirements-runtime.txt` on Python 3.11 and runs `scripts/runtime-smoke.mjs`
+  against the vendored runtime (still-frame capture + recorded input);
+- **package** — runs `pnpm pack`, checks the tarball file list (including `python/` and `vendor/freefall/` sources),
+  installs both the tarball and the checkout into fresh dsh 0.2.2-rc.1 profiles to verify the composed
+  `# == oceanDive` / `id: oceandive` row, then boots a web profile with a probe plugin and a fake brain Unix socket and
+  drives all eleven tools (plus image attachment and schema rejection checks) through the real `ctx.tools.execute`; it
+  then repeats the run with the plugin's bundled Freefall Python runtime (still frame + recording input backend) and
+  checks recorded events and the instant task flow.
 
 `.github/workflows/release.yml` runs on `v*` tag pushes (or manually with an existing tag from
 **Actions → Release → Run workflow**): it checks that the tag matches `package.json`, runs the type checks and tests,
@@ -355,8 +409,15 @@ the GitHub Actions and pnpm dependencies updated weekly.
   protocol error.
 - `oceandive_observe` depends on dsh's attachment service for the image; without it the tool returns metadata and a
   note instead of a picture.
+- The bundled runtime offers `dry-run`, `drive` (with `runtime.allowDrive: true`) and `guide`. `background` mode,
+  accessibility element commands (`#N`), `open`/`copy` lines, the confirmation prompt and the drawing overlay need the
+  Freefall app client (external brain); with the bundled runtime, lines the gate would ask about are denied while
+  `runtime.confirmations` is true.
+- `run_task` with a non-instant task needs a planner model API key configured for Freefall (for example
+  `OPENROUTER_API_KEY`); `decide` and the safety gate fall back to the offline decider when their backend has no key.
 
 ## License
 
-MIT. See [LICENSE](LICENSE). The pure-logic port in `src/core/` is derived from Freefall
-(https://github.com/walidboulanouar/freefall), Copyright (c) 2026 Freefall contributors, MIT License.
+MIT. See [LICENSE](LICENSE). The pure-logic port in `src/core/` and the vendored Freefall Python source in
+`vendor/freefall/` are from Freefall (https://github.com/walidboulanouar/freefall), Copyright (c) 2026 Freefall
+contributors, MIT License.

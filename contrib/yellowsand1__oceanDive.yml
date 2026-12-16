@@ -1,7 +1,7 @@
 url: https://github.com/yellowsand1/oceanDive
 name: yellowsand1/oceanDive
 category: tools
-tarball: https://github.com/yellowsand1/oceanDive/releases/download/v0.1.0/oceanDive-0.1.0.tgz
+tarball: https://github.com/yellowsand1/oceanDive/releases/download/v0.2.0/oceanDive-0.2.0.tgz
 description:
-  en: 'Freefall screen-agent plugin: eleven oceandive_* tools and a runtime Skill that observe the screen, run command lines through a running Freefall brain, preview safety verdicts offline, match instant commands, ask typed decisions, and manage tasks.'
-  zh: '把 Freefall 屏幕代理接入 DeepSeek Harness：提供 11 个 oceandive_* 工具和运行时 Skill，可观察屏幕、经运行中的 Freefall brain 执行命令、离线预览安全判定、匹配即时命令、发起类型化决策并管理任务。'
+  en: 'Freefall screen-agent plugin: eleven oceandive_* tools and a runtime Skill that observe the screen, run command lines through a bundled Freefall Python runtime (or an external Freefall brain), preview safety verdicts offline, match instant commands, ask typed decisions, and manage tasks.'
+  zh: '把 Freefall 屏幕代理接入 DeepSeek Harness：提供 11 个 oceandive_* 工具和运行时 Skill，自带 Freefall Python 运行时（也可连接外部 Freefall brain），可观察屏幕、经安全闸门执行命令、离线预览安全判定、匹配即时命令、发起类型化决策并管理任务。'

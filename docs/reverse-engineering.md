@@ -17,8 +17,11 @@
 - Freefall 的**纯逻辑**可以脱离依赖直接运行（`PYTHONPATH=src python3`），因此被逐行移植到 TypeScript 做成了插件的
   离线能力（`oceandive_check`、`oceandive_instant`），并用 Freefall 自身的 Python 模块生成 1,440 条差分测试用例做等价性验证。
   Freefall 仓库自己也在 `clients/brain/{gate,lines}` 做了同样思路的 Rust 移植与 parity 测试，本插件延续了这一做法。
+- Freefall 0.2.0 的 **Python brain 源码原样附带**在 `vendor/freefall/`（MIT），插件默认启动自己的本地运行时
+  （`python/oceandive_runtime.py` + 托管 venv，`runtime.backend: bundled`），因此不需要另外安装 Freefall 或运行它的
+  应用；`runtime.backend: external` 仍可连接已有的 brain/应用。运行时仍运行 Freefall 的代码与 Python 依赖。
 - 插件是 dsh 的一个 bundle：一个 Cordis `Service`（`ctx.oceandive`）、11 个 `defineTool` 工具、一个运行时 Skill
-  `oceandive`；不访问网络、不保存凭据、不自行注入任何输入。
+  `oceandive`；插件本身不发网络请求、不保存凭据、不自行发送系统输入事件（内置运行时通过 Freefall 自己的闸门与后端）。
 
 ## 1. 仓库结构（Freefall 0.2.0）
 
@@ -88,8 +91,10 @@ POSIX 下不校验对端身份，但依赖目录权限保证只有属主能连�
 
 `freefall mcp` 的 `Bridge.call(op, **args)` 先尝试控制通道（`FREEFALL_PORT` 环境变量，默认 8765；Windows 下读
 endpoint 文件，`unauthorized` 视为旧 endpoint 并回退）；控制通道不可用或返回 `offline` 时，它在进程内自建
-`Session(load_config())`（本地抓屏、仅 dry-run）。**本插件不实现进程内回退**：Freefall 的抓屏/输入在 Python 侧有
-ScreenCaptureKit、TCC 权限等系统依赖，插件只报告带修复建议的 `OCEANDIVE_OFFLINE` 错误。
+`Session(load_config())`（本地抓屏、仅 dry-run）。**本插件默认把这条本地路径做成独立运行时**：把 Freefall 0.2.0 的
+Python brain 源码原样附带在 `vendor/freefall/`，由 `python/oceandive_runtime.py` 用 Freefall 本地 `Session` 启动并暴露
+同一条 NDJSON 控制协议（`runtime.backend: bundled`，默认）；`external` 模式只连外部 brain，不实现进程内回退，只报告
+带修复建议的 `OCEANDIVE_OFFLINE` 错误。
 
 ### 3.3 操作表（`Session.call`）
 
@@ -206,9 +211,31 @@ dsh (Cordis)
 
 ### 5.4 配置
 
-`port`（8765）、`socketPath`（可选覆盖）、`timeoutMs`（120000）、`skill`（true）、`check.{confirmations=true, threshold=0.6,
-levels=5, platform='auto', fastPath=true, timeoutMs=2500}`。`resolveConfig` 在 schema 之外再做一次范围校验，供直接构造服务/测试
-使用。`check.platform: 'auto'` 与 `Freefall` 的 `platform=None` 一致：由宿主 OS 决定（`win32` → windows，否则 macos）。
+`port`（8765）、`socketPath`（可选覆盖，强制 `runtime.backend: external`）、`timeoutMs`（120000）、`skill`（true）、
+`runtime.{backend='bundled', python='python3', dir=默认目录, bootstrap=true, allowDrive=false, confirmations=true,
+provider?, decider?}`、`check.{confirmations=true, threshold=0.6, levels=5, platform='auto', fastPath=true,
+timeoutMs=2500}`。`resolveConfig` 在 schema 之外再做一次范围校验，供直接构造服务/测试使用。`check.platform: 'auto'` 与
+`Freefall` 的 `platform=None` 一致：由宿主 OS 决定（`win32` → windows，否则 macos）。
+
+### 5.5 内置运行时（vendored Freefall Python brain）
+
+- `vendor/freefall/src/freefall/` 是与 Freefall 0.2.0（commit `49a36d7b450b8f146618f6f240d7ba27dfef876b`）逐字节一致的
+  Python 源码副本（排除 `__pycache__`），附 `LICENSE`、`UPSTREAM.md`、`pyproject.toml` 与固定的
+  `requirements-runtime.txt`（httpx/pydantic/websockets/mss/pillow；macOS 另含 pyobjc 框架）。
+- `python/oceandive_runtime.py` 是一个 shim：把仓库内 `vendor/freefall/src` 放进 `sys.path`，读取 Freefall 配置
+  （`~/.config/freefall/config.toml`、`./freefall.toml`、`FREEFALL_*` 环境变量、可选的 `--provider`/`--decider`），用
+  Freefall 的本地 `Session(cfg)`，监听与 `Hub.control` 相同的 NDJSON 协议（POSIX 私有 unix socket；Windows 回环 TCP +
+  `control.json` 随机 token）。会话模式为 `dry-run`/`guide`/`drive`，`drive` 需要 shim 的 `--allow-drive`（对应
+  `runtime.allowDrive`），`confirmations` 对应 `runtime.confirmations`。
+- shim 只用三个最小补丁把本地 `Session` 接到真实后端：`WireSink` 在非 dry-run 且本地时把 `live` 置真并使用
+  Freefall 的 `make_input_backend(True)`（macOS Quartz / Windows Win32），`WireGate.ask` 在无应用客户端时返回拒绝
+  （由会话的 `confirmations` 规则决定是否走到询问），以及 `decide` 在无 key 时回退 `local`（与 `freefall mcp` 相同）。
+- `BundledRuntime`（`src/runtime.ts`）负责管理生命周期：校验 Python ≥ 3.11，首次启动在 `runtime.dir/venv` 创建 venv
+  并按 `requirements-runtime.txt` 的 sha256 戳安装/更新依赖，以 `python/oceandive_runtime.py --socket ...` 启动子进程，
+  轮询端点就绪（30 秒超时，bootstrap 超时 10 分钟），日志写入 `runtime.dir/runtime.log`，服务释放时 `stop()`。
+  测试可用 `OCEANDIVE_RUNTIME_FAKE_FRAME` 提供静态帧、`OCEANDIVE_RUNTIME_RECORD_INPUT` 把输入事件写入文件。
+- 上游真实截屏（macOS ScreenCaptureKit）已在本机通过内置运行时验证（116,042 字节 JPEG）；输入注入未在自动化中发送到系统，
+  只用录制型后端校验了规划、闸门与事件内容（见 §6.2）。
 
 ## 6. 验证方法
 
@@ -245,6 +272,12 @@ levels=5, platform='auto', fastPath=true, timeoutMs=2500}`。`resolveConfig` 在
 - `tests/bridge.test.ts`：unix socket 与 Windows endpoint（`platform: 'win32'` + 回环 TCP 服务器校验 token）两条传输路径；离线、
   `{error}`、超时后恢复、预中止/在途中止、无响应关闭、非 JSON、形状错误、`unauthorized` 旧 endpoint、endpoint 缺失/畸形。
 - `tests/oracle.test.ts`：上述 1,440 条差分用例。
+- `tests/runtime.test.ts`：假 Python 解释器测试 `BundledRuntime` 的 venv bootstrap、依赖戳、pip 失败、Python 版本不足、
+  解释器缺失、重启复用，以及 `OceanDiveService` 在内置运行时模式下的工具调用。
+- `scripts/runtime-smoke.mjs`：用真实 vendored 运行时（`python/oceandive_runtime.py` + `requirements-runtime.txt` 依赖）
+  在静态帧 + 录制输入后端上跑 27 项检查：`observe` 元数据/JPEG、`set_mode`、drive 下 `act` 的规划/闸门/录制事件、
+  多行与 Unicode 输入、`decide`（local）、`run_task` 即时命令与 `tasks`/`task_status`/`stop`、模式校验、confirmations
+  开启时的拒绝（`(not confirmed)`）以及未授权 `drive` 的拒绝。
 
 ### 6.3 真实 dsh 验证
 
@@ -255,24 +288,34 @@ levels=5, platform='auto', fastPath=true, timeoutMs=2500}`。`resolveConfig` 在
 2. 以 `web` 模板建 profile（`--from-default-profile web`），再次 `dsh plugin add`，启动 `dsh --profile ffw --no-open --port 0
    --host 127.0.0.1`：服务正常启动，无插件错误。
 3. 通过 `--patch` 挂一个探针插件（`inject: ['tools','skills','oceandive']`）：确认 `ctx.oceandive` 可用、`ctx.tools.schemas()`
-   中有全部 11 个 `oceandive_*` 工具、`ctx.skills.get('oceandive')` 返回 `source=runtime` 的 7,431 字符 Skill。
+   中有全部 11 个 `oceandive_*` 工具、`ctx.skills.get('oceandive')` 返回 `source=runtime` 的 8,359 字符 Skill。
 4. 探针同时启动假控制服务器，通过 `--patch` 覆盖 `oceandive` 行的 `socketPath`，调用真实 `ctx.tools.execute`（JSON 字符串参数
    → dsh 参数校验 → execute → 输出 schema 校验 → render）：11 个 `oceandive_*` 工具全部成功——`oceandive_observe` 在真实
    附件服务下保存 `oceandive-frame-3.jpg` 并返回 dsh 图片块，`oceandive_point` 按规则转义，`oceandive_decide` 返回归一化答案，
    任务与模式工具往返正常；非法枚举（`mode: "turbo"`）与缺少 choice options 的调用被 executor 以 `invalid arguments` 拒绝。
-5. `pnpm pack` 生成 `oceanDive-0.1.0.tgz`（含 `lib/` 编译产物、`src/`、docs 与 patch），再以 tarball 安装到另一个
-   web 模板 profile（`dsh plugin add ./oceanDive-0.1.0.tgz`），`--dump-config` 与同样的探针执行结果一致，证明发布包路径可用。
+5. `pnpm pack` 生成 `oceanDive-<version>.tgz`（含 `lib/` 编译产物、`src/`、`python/`、`vendor/freefall/`、docs 与 patch），
+   再以 tarball 安装到另一个 web 模板 profile（`dsh plugin add ./oceanDive-0.2.0.tgz`），`--dump-config` 与同样的探针
+   执行结果一致，证明发布包路径可用。
+6. 再用 `node scripts/dsh-integration.mjs <profile> --bundled` 启动 web profile，让插件自行启动内置 Freefall 运行时
+   （静态帧 + 录制型输入后端，`runtime.allowDrive: true`、`confirmations: false`、`decider: local`、`bootstrap: false`），
+   通过真实 `ctx.tools.execute` 跑通全部 11 个工具：dry-run 模拟、drive 下的 click/type 录制事件、local decide、
+   即时 `run_task`（`scroll down`）及任务状态/列表、模式切换与停止。另在本机用真实 Python 3.11 验证过默认
+   `bootstrap: true` 路径（约 9.6 秒完成 venv 创建与 pip 安装）。
 
-限制：构建环境没有 Freefall 安装包与 Python 运行期依赖（websockets 等），因此**没有**对真实 brain/应用联调；协议实现按
-Freefall 0.2.0 的 `Bridge`/`Session.call` 1:1 复刻，并由假服务器测试覆盖。dsh 0.3.0-rc.2 只做了源码级 API 对照，未启动。
-Windows 路径用 `platform: 'win32'` 在 macOS 上以回环 TCP 假服务器验证，未在真实 Windows 主机运行。
+限制：外部 brain 侧没有可用的真实 Freefall 应用，协议实现按 Freefall 0.2.0 的 `Bridge`/`Session.call` 1:1 复刻，
+并由假服务器测试覆盖。内置运行时在 macOS 上验证过真实 ScreenCaptureKit 截屏；自动化只使用静态帧与录制型输入后端，
+没有向系统发送真实鼠标键盘事件（Quartz/Win32 注入路径未在自动化中触发），也未在真实 Windows 主机运行。
+dsh 0.3.0-rc.2 只做了源码级 API 对照，未启动。
 
 ## 7. 安全性评估
 
-- 控制通道仅本机：POSIX 依赖 `~/.freefall` 目录权限（0700，属主校验），Windows 依赖回环绑定 + 每次运行随机 token；插件不监听
-  任何端口，不发起外网连接，无遥测。
-- 插件把 brain 返回的 JPEG 交给 dsh 附件服务保存（仅在 `oceandive_observe` 且附件服务可用时），不写其他文件、不读写配置/凭据。
-- 所有输入类动作经 brain；`run_task` 以 `user=False` 来源启动（与 MCP 相同），不会被应用误当成用户任务记忆。
+- 控制通道仅本机：内置运行时下 POSIX 是私有 `runtime.dir`（0700）里的 unix socket，Windows 是回环绑定 + 每次运行
+  随机 token（`runtime.dir/control.json`）；外部模式仍是 `~/.freefall` 的端点（目录 0700，属主校验）。插件本身不监听
+  端口、不发起外网请求、无遥测；内置运行时首次 bootstrap 用 pip 从 PyPI 下载固定 wheel，Freefall 的模型提供方按配置访问网络。
+- 插件把 brain 返回的 JPEG 交给 dsh 附件服务保存（仅在 `oceandive_observe` 且附件服务可用时）；除 `runtime.dir` 下托管的
+  venv/日志/端点外不写其他文件，不读写配置/凭据。
+- 所有输入类动作经 Freefall 规划器/闸门；`run_task` 以 `user=False` 来源启动（与 MCP 相同），不会被应用误当成用户任务记忆。
+  内置运行时的 `drive` 必须显式 `runtime.allowDrive: true`，`runtime.confirmations: true` 时闸门需要询问的行一律拒绝。
 - `oceandive_check` 是离线启发式预览，不构成授权；文档与 Skill 都明确禁止用它绕过 brain 的拒绝或确认。
 - 工具输出经运行时校验 + 输出 schema 双重约束；对 brain 响应有 64 MiB 行上限与超时/中止处理。
 
@@ -301,6 +344,11 @@ from Freefall's own Python modules (`scripts/oracle.py`, 1,440 cases in `tests/f
 `tests/oracle.test.ts` replays against the port. The plugin was validated with unit/integration tests (real Cordis
 `Context`, fake control servers, output-schema validation via `validateJsonSchemaValue`, unix and Windows-token
 transports), and by installing the bundle into a temporary dsh 0.2.2-rc.1 profile and booting the web profile with a
-probe plugin that confirmed registration and executed tools through dsh's real tool executor. It was not run against a
-live Freefall brain/app (none available in the build environment), and dsh 0.3.0-rc.2 was checked at the API-source
-level only.
+probe plugin that confirmed registration and executed tools through dsh's real tool executor. By default the plugin
+ships and starts its own runtime: Freefall 0.2.0's Python brain source is vendored unmodified under `vendor/freefall/`
+(MIT), launched through `python/oceandive_runtime.py` on a private local control endpoint with a managed Python 3.11+
+venv bootstrapped from pinned requirements (`runtime.backend: bundled`; `external` or a `socketPath` keeps using an
+existing brain/app). A smoke test against the vendored runtime with a still frame and a recording input backend covers
+observe, act, decide, instant tasks, modes, confirmations and drive consent; real ScreenCaptureKit capture was verified
+on macOS, while real OS input injection and Windows were not exercised. It was not run against a live external Freefall
+brain/app (none available in the build environment), and dsh 0.3.0-rc.2 was checked at the API-source level only.

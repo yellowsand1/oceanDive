@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { isSkillName } from '@deepseek-ai/dsh-skill'
 import {
   CHECK_PLATFORMS, Config, DEFAULT_CHECK_CONFIG, OCEANDIVE_SKILL, OCEANDIVE_SKILL_CONTENT, OCEANDIVE_SKILL_NAME,
-  OCEANDIVE_TOOL_NAMES, OceanDiveProtocolError, controlEndpointFile, controlSocketPath, jpegSize, parseActResult,
-  parseAnswer, parseAnswers, parseObservation, parseTask, parseTasks, resolveConfig,
+  OCEANDIVE_TOOL_NAMES, OceanDiveProtocolError, controlEndpointFile, controlSocketPath, defaultRuntimeDir, jpegSize,
+  parseActResult, parseAnswer, parseAnswers, parseObservation, parseTask, parseTasks, resolveConfig,
 } from '../src/index.ts'
 import { fakeJpeg } from './helpers.ts'
 
@@ -51,6 +51,14 @@ describe('config', () => {
       port: 8765,
       timeoutMs: 120000,
       skill: true,
+      runtime: {
+        backend: 'bundled',
+        python: 'python3',
+        dir: defaultRuntimeDir(),
+        bootstrap: true,
+        allowDrive: false,
+        confirmations: true,
+      },
       check: { ...DEFAULT_CHECK_CONFIG },
     })
     expect(DEFAULT_CHECK_CONFIG).toEqual({
@@ -69,11 +77,37 @@ describe('config', () => {
       socketPath: '/tmp/x.sock',
       timeoutMs: 1500,
       skill: false,
+      runtime: {
+        backend: 'external',
+        python: 'python3',
+        dir: defaultRuntimeDir(),
+        bootstrap: true,
+        allowDrive: false,
+        confirmations: true,
+      },
       check: { confirmations: false, threshold: 0.8, levels: 5, platform: 'windows', fastPath: true, timeoutMs: 2500 },
     })
     expect(resolveConfig({ check: { levels: 10, fastPath: false, timeoutMs: 100 } }).check).toMatchObject({
       levels: 10, fastPath: false, timeoutMs: 100,
     })
+  })
+
+  it('resolves the bundled runtime configuration', () => {
+    const resolved = resolveConfig({
+      runtime: {
+        backend: 'external', python: '/opt/python3.11', dir: '/tmp/ocean-runtime', bootstrap: false,
+        allowDrive: true, confirmations: false, provider: 'openrouter:google/gemini-3.1-flash-lite', decider: 'local',
+      },
+    })
+    expect(resolved.runtime).toEqual({
+      backend: 'external', python: '/opt/python3.11', dir: '/tmp/ocean-runtime', bootstrap: false,
+      allowDrive: true, confirmations: false, provider: 'openrouter:google/gemini-3.1-flash-lite', decider: 'local',
+    })
+    expect(resolveConfig({ runtime: { allowDrive: true } }).runtime).toMatchObject({ backend: 'bundled', allowDrive: true })
+    expect(resolveConfig({ socketPath: '/tmp/x.sock', runtime: { backend: 'bundled', dir: '/tmp/rt' } }).runtime)
+      .toMatchObject({ backend: 'external', dir: '/tmp/rt' })
+    expect(defaultRuntimeDir({ DSH_HOME: '/tmp/dsh-home' })).toBe('/tmp/dsh-home/oceandive/runtime')
+    expect(defaultRuntimeDir({})).toMatch(/[/\\]\.cache[/\\]oceanDive[/\\]runtime$/)
   })
 
   it('rejects invalid values with a clear message', () => {
@@ -92,6 +126,14 @@ describe('config', () => {
       [{ check: { confirmations: 1 } }, /check\.confirmations/],
       [{ check: { fastPath: 'no' } }, /check\.fastPath/],
       [{ check: { timeoutMs: 10 } }, /check\.timeoutMs/],
+      [{ runtime: { backend: 'other' } }, /runtime\.backend/],
+      [{ runtime: { python: '' } }, /runtime\.python/],
+      [{ runtime: { dir: '  ' } }, /runtime\.dir/],
+      [{ runtime: { bootstrap: 'yes' } }, /runtime\.bootstrap/],
+      [{ runtime: { allowDrive: 1 } }, /runtime\.allowDrive/],
+      [{ runtime: { confirmations: 'no' } }, /runtime\.confirmations/],
+      [{ runtime: { provider: '' } }, /runtime\.provider/],
+      [{ runtime: { decider: 5 } }, /runtime\.decider/],
     ]
     for (const [config, pattern] of cases) {
       expect(() => resolveConfig(config as never), JSON.stringify(config)).toThrow(RangeError)

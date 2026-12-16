@@ -8,6 +8,7 @@ export type OceanDiveErrorCode =
   | 'OCEANDIVE_PROTOCOL'
   | 'OCEANDIVE_INSTANT'
   | 'OCEANDIVE_NO_FRAME'
+  | 'OCEANDIVE_RUNTIME'
 
 /** Base class for every failure raised by the oceanDive plugin's own code. */
 export class OceanDiveError extends Error {
@@ -48,6 +49,14 @@ export class OceanDiveTimeoutError extends OceanDiveError {
   constructor(message: string, options?: { cause?: unknown }) {
     super('OCEANDIVE_TIMEOUT', message, options)
     this.name = 'OceanDiveTimeoutError'
+  }
+}
+
+/** The bundled Freefall runtime could not be prepared or started. */
+export class OceanDiveRuntimeError extends OceanDiveError {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super('OCEANDIVE_RUNTIME', message, options)
+    this.name = 'OceanDiveRuntimeError'
   }
 }
 
