@@ -128,6 +128,33 @@ async function startConfirmServer(name, decide) {
   }
 }
 
+function fakeLlmReply(body) {
+  const messages = Array.isArray(body?.messages) ? body.messages : []
+  const last = messages.at(-1)
+  let text
+  if (typeof last?.content === 'string') text = last.content
+  else if (Array.isArray(last?.content)) text = last.content.find((part) => part?.type === 'text')?.text
+  if (typeof text === 'string' && body?.messages?.some((message) => JSON.stringify(message).includes('Return only JSON'))) {
+    try {
+      const payload = JSON.parse(text)
+      if (Array.isArray(payload?.questions)) {
+        const answers = payload.questions.map((q) => {
+          if (q.type === 'predicate') return { name: q.name, type: 'predicate', probability: 0.9 }
+          if (q.type === 'choice') {
+            return {
+              name: q.name, type: 'choice', choice: q.options[0],
+              probabilities: Object.fromEntries(q.options.map((option) => [option, option === q.options[0] ? 0.9 : 0.1])),
+            }
+          }
+          return { name: q.name, type: 'score', score: 0.5 * ((q.levels ?? 5) - 1) }
+        })
+        return JSON.stringify({ answers })
+      }
+    } catch { /* fall through to the planner reply */ }
+  }
+  return 'done "smoke planner done"\n'
+}
+
 async function startFakeLlmServer(name) {
   const requests = []
   const expectedToken = 'smoke-llm-token'
@@ -149,7 +176,7 @@ async function startFakeLlmServer(name) {
         res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`)
       }
       send({ role: 'assistant' })
-      send({ content: 'done "smoke planner done"\n' })
+      send({ content: fakeLlmReply(parsed) })
       send({}, 'stop')
       res.write('data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":4}}\n\n')
       res.end('data: [DONE]\n\n')
@@ -489,7 +516,29 @@ try {
     await fakeLlm.stop()
   }
 
-  // 9. Startup error paths exit with a clear status instead of hanging.
+  // 9. Freefall's structured decider can use the same dsh:<model> provider bridge.
+  const fakeDeciderLlm = await startFakeLlmServer('decider')
+  const structured = await startRuntime('structured', ['--decider', 'structured:dsh:smoke-model'], {
+    OCEANDIVE_LLM_PROXY_URL: fakeDeciderLlm.url,
+    OCEANDIVE_LLM_PROXY_TOKEN: fakeDeciderLlm.token,
+  })
+  try {
+    await call(structured.socketPath, { op: 'observe' })
+    const decided = await call(structured.socketPath, { op: 'decide', questions: [
+      { name: 'visible', kind: 'predicate', instructions: 'Is the screen visible?' },
+    ] })
+    check(decided.value?.[0]?.probability === 0.9
+      && decided.value?.[0]?.backend === 'structured:dsh:smoke-model'
+      && fakeDeciderLlm.requests.some((request) => request.auth === `Bearer ${fakeDeciderLlm.token}`
+        && request.body?.model === 'smoke-model'
+        && JSON.stringify(request.body?.messages ?? []).includes('Is the screen visible?')),
+    'structured:dsh:<model> decider answers through the dsh LLM bridge')
+  } finally {
+    await structured.stop()
+    await fakeDeciderLlm.stop()
+  }
+
+  // 10. Startup error paths exit with a clear status instead of hanging.
   const noMonitor = await runToExit([SCRIPT, '--socket', join(work, 'no-monitor.sock'), '--allow-drive'], {
     OCEANDIVE_RUNTIME_FAKE_FRAME: FRAME,
     OCEANDIVE_RUNTIME_DISABLE_INPUT_MONITOR: '1',

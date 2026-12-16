@@ -220,7 +220,8 @@ schema 之外再做一次范围校验，供直接构造服务/测试使用。`ch
 运行时 shim 的同名参数，再作为 `load_config` 覆盖项写入 `Freefall` 的 `Config` 字段（外部 brain 模式下这些配置不生效，
 由外部 brain 自己的配置决定）。`runtime.confirmations: true` 表示闸门确认交给 dsh `ctx.approval`（无审批通道/上下文/
 授权则拒绝），`false` 表示 Freefall 关闭确认的规则。`runtime.provider: 'dsh:<model>'` 必须同时给出
-`runtime.dshLlmProvider: '<已注册的 dsh ctx.llm 路由>'`（反之亦然），三者组合启用下面 §5.5 的 `ctx.llm` 规划器桥。
+`runtime.dshLlmProvider: '<已注册的 dsh ctx.llm 路由>'`；仅配置 `dshLlmProvider` 也可启动 §5.5 的 `ctx.llm` 桥，供
+`runtime.decider: 'structured:dsh:<model>'` 或单次 `run_task` 的 `dsh:` provider 覆盖使用。
 
 ### 5.5 内置运行时（vendored Freefall Python brain）
 
@@ -258,7 +259,8 @@ schema 之外再做一次范围校验，供直接构造服务/测试使用。`ch
   `ImageBlock` 放进手写的 `createUserMessage`；assistant 历史用 `createAssistantMessage` 保留。上游错误在未发送响应头
   前返回 HTTP 502 JSON，在已开始流式输出后发送 SSE `error` 事件；请求体上限 32 MiB、单图 8 MiB、最多 16 张图、
   `max_tokens` 1..8192。服务在启动运行时前启动代理并用 `BundledRuntime.setEnv()` 把 URL/token 注入子进程；停止时按
-  运行时 → LLM 桥 → 确认桥的顺序释放。该桥只路由规划器，`oceandive_decide`/安全闸门仍走 Freefall decider。
+  运行时 → LLM 桥 → 确认桥的顺序释放。该桥向 Freefall 注册 `dsh:<model>` provider：规划器使用它；Freefall 的
+`structured:dsh:<model>` decider（`freefall.decide.structured` 包装同一个 provider）也可使用它，其他原生 decider 不变。
 - `BundledRuntime`（`src/runtime.ts`）负责管理生命周期：校验 Python ≥ 3.11，首次启动在 `runtime.dir/venv` 创建 venv
   并按 `requirements-runtime.txt` 的 sha256 戳安装/更新依赖，以 `python/oceandive_runtime.py --socket ...` 启动子进程，
   轮询端点就绪（30 秒超时，bootstrap 超时 10 分钟），日志写入 `runtime.dir/runtime.log`，服务释放时 `stop()`。
@@ -316,13 +318,13 @@ schema 之外再做一次范围校验，供直接构造服务/测试使用。`ch
   且在线工具暴露 `OCEANDIVE_RUNTIME` 错误，还有闸门确认经假 `approval` 服务路由/拒绝/不可用/抛错及无上下文 fail-closed，
   以及 `runtime.provider: dsh:test-model` 时服务启动假 `ctx.llm` 桥、把 URL/token 注入子进程并经桥完成请求。
 - `scripts/runtime-smoke.mjs`：用真实 vendored 运行时（`python/oceandive_runtime.py` + `requirements-runtime.txt` 依赖）
-  在静态帧 + 录制输入后端上跑 46 项检查：`observe` 元数据/JPEG、陈旧端点覆盖、`set_mode`、drive 下 `act` 的规划/闸门/
+  在静态帧 + 录制输入后端上跑 47 项检查：`observe` 元数据/JPEG、陈旧端点覆盖、`set_mode`、drive 下 `act` 的规划/闸门/
   录制事件、多行与 Unicode 输入、`decide`（local）、`run_task` 即时命令与 `tasks`/`task_status`/`stop`、模式校验、
   confirmations 开启时的拒绝（`(not confirmed)`）与无确认桥时的 fail-closed、未授权 `drive` 的拒绝、合成 Esc 两次急停与
   下一次调用复位、合成用户输入打断、确认桥批准/拒绝（真实 Python 客户端 ↔ 假确认服务器）、无输入监控时拒绝真实
   drive、采集参数（`max-edge` 等）生效、`dsh:<model>` 规划器经假 OpenAI SSE 服务器（校验 bearer token、model、任务文本与
-  data URL 屏幕图像到达桥并启动任务）、缺失/未知 op 与畸形 JSON 的错误应答、坏帧/缺依赖/缺 `--socket` 的启动退出码，
-  以及停止后清理控制端点。脚本在 POSIX 使用 unix socket，在 Windows 使用 endpoint JSON + token 回环 TCP（CI 在 Ubuntu、
+  data URL 屏幕图像到达桥并启动任务）、`structured:dsh:<model>` decider 经同一座桥回答 predicate 问题、缺失/未知 op
+  与畸形 JSON 的错误应答、坏帧/缺依赖/缺 `--socket` 的启动退出码，以及停止后清理控制端点。脚本在 POSIX 使用 unix socket，在 Windows 使用 endpoint JSON + token 回环 TCP（CI 在 Ubuntu、
   macOS、Windows 上运行）；录制型场景关闭真实输入监控，避免宿主输入干扰测试。
 
 ### 6.3 真实 dsh 验证
@@ -411,7 +413,8 @@ user-input interruption (synthetic monitor events), the dsh approval confirmatio
 refusal to drive without an input monitor, capture tuning flags, the dsh `ctx.llm` planner bridge through a fake
 OpenAI-compatible server, protocol errors and startup exit codes. Planner calls can use Freefall's own providers (for
 example DeepSeek with `DEEPSEEK_API_KEY`) or be routed through dsh `ctx.llm` with `runtime.provider: dsh:<model>` plus
-`runtime.dshLlmProvider`; the safety-gate/`decide` decider is not routed through `ctx.llm`. Freefall Live (realtime
+`runtime.dshLlmProvider`; Freefall's JSON `structured:dsh:<model>` decider can use the same bridge when explicitly
+configured, while native decision backends and the default/offline `local` decider stay unchanged. Freefall Live (realtime
 voice/video), background mode, accessibility `#N` elements, the pointer lane, `open`/`copy` and overlays require the
 Freefall app client or a realtime model and are not implemented in the bundled runtime; `docs/gaps.md` records the
 full gap list and roadmap. CI also verifies the vendored source matches the pinned upstream commit and runs the

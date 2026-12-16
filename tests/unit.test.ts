@@ -110,6 +110,11 @@ describe('config', () => {
     expect(resolveConfig({
       runtime: { provider: 'dsh:deepseek-flash', dshLlmProvider: 'deepseek' },
     }).runtime).toMatchObject({ provider: 'dsh:deepseek-flash', dshLlmProvider: 'deepseek' })
+    expect(resolveConfig({ runtime: { dshLlmProvider: 'deepseek' } }).runtime)
+      .toMatchObject({ dshLlmProvider: 'deepseek' })
+    expect(resolveConfig({
+      runtime: { dshLlmProvider: 'deepseek', decider: 'structured:dsh:deepseek-flash' },
+    }).runtime).toMatchObject({ dshLlmProvider: 'deepseek', decider: 'structured:dsh:deepseek-flash' })
     expect(resolveConfig({ runtime: { allowDrive: true } }).runtime).toMatchObject({ backend: 'bundled', allowDrive: true })
     expect(resolveConfig({ socketPath: '/tmp/x.sock', runtime: { backend: 'bundled', dir: '/tmp/rt' } }).runtime)
       .toMatchObject({ backend: 'external', dir: '/tmp/rt' })
@@ -144,7 +149,6 @@ describe('config', () => {
       [{ runtime: { provider: 'dsh:' } }, /runtime\.provider/],
       [{ runtime: { provider: 'dsh:deepseek-flash' } }, /dshLlmProvider/],
       [{ runtime: { provider: 'dsh:deepseek-flash', dshLlmProvider: '' } }, /runtime\.dshLlmProvider/],
-      [{ runtime: { provider: 'openrouter:x', dshLlmProvider: 'deepseek' } }, /dshLlmProvider/],
       [{ runtime: { display: -1 } }, /runtime\.display/],
       [{ runtime: { display: 1.5 } }, /runtime\.display/],
       [{ runtime: { excludeBundleIds: 'com.example.App' } }, /runtime\.excludeBundleIds/],

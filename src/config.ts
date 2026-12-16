@@ -48,7 +48,7 @@ export interface OceanDiveRuntimeConfig {
   provider?: string
   /** Optional decision backend override for `decide` and the safety gate, e.g. `local` or `openai:gpt-6-luna`. */
   decider?: string
-  /** Registered dsh `ctx.llm` provider route used when `runtime.provider` is `dsh:<model>`. Bundled runtime only. */
+  /** Registered dsh `ctx.llm` provider route for Freefall's `dsh:<model>` provider (planner or `structured:` decider). Bundled runtime only. */
   dshLlmProvider?: string
   /** Bundle capture: 0 = display under the cursor, or a 1-based CGDirectDisplayID; defaults to 0. Bundled runtime only. */
   display?: number
@@ -159,7 +159,7 @@ export const Config: Schema<OceanDiveConfig> = z.object({
     provider: z.string().description('Optional planner provider override for run_task; dsh:<model> routes through dsh ctx.llm.'),
     decider: z.string().description('Optional decision backend override for decide and the safety gate.'),
     dshLlmProvider: z.string()
-      .description('Registered dsh ctx.llm provider route used for runtime.provider "dsh:<model>" (bundled runtime only).'),
+      .description('Registered dsh ctx.llm provider route for Freefall dsh:<model> specs (planner or structured: decider; bundled runtime only).'),
     display: z.number().step(1).min(0).max(64)
       .description('Capture display: 0 = under the cursor, or a 1-based display index. Bundled runtime only.'),
     excludeBundleIds: z.array(z.string())
@@ -266,9 +266,6 @@ export function resolveConfig(config: OceanDiveConfig = {}): ResolvedOceanDiveCo
     }
     if (usesDsh && runtimeDshLlmProvider === undefined) {
       throw new RangeError('oceanDive config "runtime.provider" with the dsh: vendor requires "runtime.dshLlmProvider"')
-    }
-    if (!usesDsh && runtimeDshLlmProvider !== undefined) {
-      throw new RangeError('oceanDive config "runtime.dshLlmProvider" requires "runtime.provider" to be "dsh:<model>"')
     }
   }
   const runtimeDisplay = rawRuntime.display === undefined

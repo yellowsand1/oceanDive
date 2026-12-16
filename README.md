@@ -150,7 +150,7 @@ patch replaces the row's whole `config`, so restate any keys you keep:
 | `runtime.confirmations` | `true` | Bundled runtime: `true` asks dsh approval for lines the gate would ask about, granting only on `allowed-once` and denying (`(not confirmed)`) when no approval channel/agent context is active; `false` applies Freefall's confirmations-off rules (quit/close still ask and can be approved or denied). Background `run_task` confirmations after the tool returned fail closed. |
 | `runtime.provider` | unset | Optional planner provider override for `run_task`, e.g. `openrouter:google/gemini-3.1-flash-lite`, `deepseek:deepseek-flash` (with `DEEPSEEK_API_KEY` in the runtime environment), or `dsh:<model>` (with `runtime.dshLlmProvider`); Freefall's env vars and config still apply. |
 | `runtime.decider` | unset | Optional decision backend override for `decide` and the gate, e.g. `local` or `openai:gpt-6-luna` (falls back to `local` without a key). |
-| `runtime.dshLlmProvider` | unset | Registered dsh `ctx.llm` provider route (for example `deepseek`) used when `runtime.provider` is `dsh:<model>`. The bundled runtime then calls a loopback-only OpenAI-compatible bridge that forwards Freefall planner prompts and screen images (stored through dsh attachments) to `ctx.llm`; requires `runtime.provider: dsh:<model>`. Bundled runtime only. |
+| `runtime.dshLlmProvider` | unset | Registered dsh `ctx.llm` provider route (for example `deepseek`) for Freefall's `dsh:<model>` provider specs, used with `runtime.provider: dsh:<model>` and/or `runtime.decider: structured:dsh:<model>`. The bundled runtime then calls a loopback-only OpenAI-compatible bridge that forwards prompts and screen images (stored through dsh attachments) to `ctx.llm`. Bundled runtime only. |
 | `runtime.display` | unset (`0`) | Bundled runtime capture display: `0` = display under the cursor, or a 1-based display index (0–64). |
 | `runtime.excludeBundleIds` | `[]` | Bundled runtime: bundle identifiers excluded from macOS ScreenCaptureKit capture. |
 | `runtime.fps` | unset (`4`) | Bundled runtime capture rate in frames per second (0.1–30). |
@@ -321,7 +321,7 @@ reason) and `oceandive_instant` never produces them.
   OpenAI-compatible bridge; supervisor unit tests cover managed-venv bootstrap and failures, requirements stamp
   invalidation, startup timeout, concurrent startup, the win32 loopback-token endpoint, confirmation bridge
   fail-closed paths, the dsh LLM bridge (`tests/llm-proxy.test.ts`) and approval routing. `pnpm test` currently runs
-  7 files / 85 tests; `scripts/runtime-smoke.mjs` runs 46 checks. CI runs the runtime smoke on Ubuntu, macOS and Windows. Real ScreenCaptureKit capture through the
+  7 files / 85 tests; `scripts/runtime-smoke.mjs` runs 47 checks. CI runs the runtime smoke on Ubuntu, macOS and Windows. Real ScreenCaptureKit capture through the
   bundled runtime was verified on macOS; real OS input injection through Quartz/Win32 was not exercised by automated
   tests (events were recorded instead).
 - **External brain**: the control protocol is taken from Freefall 0.2.0's `mcp/__init__.py` (`Bridge`) and

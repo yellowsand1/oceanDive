@@ -46,9 +46,11 @@ background/私有目标捕获仍是缺口。
   - 已知边界：**`run_task` 在工具返回之后由后台任务发起的确认没有活动工具上下文，会 fail-closed**（见下）。
 - [x] **采集/显示参数暴露**：`runtime.{display, excludeBundleIds, fps, maxEdge, jpegQuality}` 透传到 Freefall
   `load_config` 覆盖项，并经由 shim 参数、假帧缩放与运行时冒烟测试验证。
+
 ### P1 模型：dsh `ctx.llm` 规划器桥
 
-- [x] **`runtime.provider: dsh:<model>` + `runtime.dshLlmProvider: <dsh 路由>`**：
+- [x] **`runtime.provider: dsh:<model>` + `runtime.dshLlmProvider: <dsh 路由>`**（也可用
+  `runtime.decider: structured:dsh:<model>` 让 Freefall 的 JSON structured decider 走同一座桥）：
   - 插件在启动内置运行时前启动仅 `127.0.0.1` 的 OpenAI Chat Completions 兼容桥（`src/llm-proxy.ts`，
     每次启动随机 256-bit bearer token），把 Freefall 规划器请求（system/user/assistant 消息、流式
     text-delta、usage、finish/error）转换为 dsh `ctx.llm.stream` 调用；
@@ -60,14 +62,16 @@ background/私有目标捕获仍是缺口。
     边界与明确错误；
   - 测试：`tests/llm-proxy.test.ts`（4 项：流式转换与请求映射、图像附件、认证/输入/服务不可用、上游错误）、
     `tests/runtime.test.ts`（15 项，含 service 启动桥并把端点交给子进程）、`tests/unit.test.ts` 配置校验、
-    `scripts/runtime-smoke.mjs`（46 项，含真实 shim 的 `dsh:<model>` 规划器经假 OpenAI SSE 服务器完成
-    `run_task` 并验证 model/token/任务文本/屏幕图像都到达桥）。
-  - 边界：只路由规划器，不路由 `oceandive_decide`/安全闸门 decider（决策器仍是 Freefall decider 或离线
-    `local` 回退）；需要真实 dsh profile 中已注册该 provider route；未做真实模型 API 调用测试。
+    `scripts/runtime-smoke.mjs`（47 项，含真实 shim 的 `dsh:<model>` 规划器经假 OpenAI SSE 服务器完成
+    `run_task` 并验证 model/token/任务文本/屏幕图像都到达桥，以及 `structured:dsh:<model>` 决策器经同一座桥回答
+    predicate 问题）。
+  - 边界：桥提供 Freefall 的 `dsh:<model>` provider；规划器默认使用它，`structured:dsh:<model>` 决策器需显式配置，
+    原生的 Freefall 决策后端（`openai:...`/`jev`/`local` 等）不经过它；需要真实 dsh profile 中已注册该 provider
+    route；未做真实模型 API 调用测试。
 - [x] **测试**：`tests/confirm.test.ts`（4 项：端点命名、unix 批准/拒绝/畸形/非法输入、handler 异常 fail-closed、
   win32 token）、`tests/runtime.test.ts`（15 项，含 approval 服务假实现、dsh LLM 桥 env 注入与 fail-closed 路径）、
-  `tests/llm-proxy.test.ts`（4 项）、`scripts/runtime-smoke.mjs`（46 项，含急停、用户打断、确认桥批准/拒绝、
-  无监控拒绝 drive、采集参数与 dsh 规划器桥）。
+  `tests/llm-proxy.test.ts`（4 项）、`scripts/runtime-smoke.mjs`（47 项，含急停、用户打断、确认桥批准/拒绝、
+  无监控拒绝 drive、采集参数与 dsh 规划器/structured decider 桥）。
   `pnpm test` 共 7 个文件 / 85 项。
 
 ## 仍缺的功能（按优先级）
@@ -85,11 +89,13 @@ background/私有目标捕获仍是缺口。
   并在 dsh 进程环境中提供 `DEEPSEEK_API_KEY`（或使用 Freefall 自己的 `~/.config/freefall/config.toml` /
   `FREEFALL_*` 配置；插件不读取 `~/.dsh/.credentials.yaml`）。CI 只验证配置透传与启动行，不调用真实模型。
   若希望复用 dsh profile 内配置的 DeepSeek 提供方，用上面的 `dsh:<model>` + `runtime.dshLlmProvider` 路径。
-- [x] **使用 dsh `ctx.llm` 作为规划器模型来源**：见上节，`runtime.provider: dsh:<model>` +
-  `runtime.dshLlmProvider` 已实现并通过假 `ctx.llm` / 假 OpenAI 桥测试。超出“只有规划器”的部分仍缺：
-  - [ ] **用 dsh `ctx.llm` 作为安全闸门 / `oceandive_decide` 的 decider**：Freefall 的安全 decider 走的是
-    predicate/choice/score 结构化协议，不能直接用 OpenAI Chat 桥替代；保持本地 `local` 启发式兜底是安全默认，
-    若要接入需要独立的结构化 decider 适配层并验证不会削弱闸门。
+- [x] **使用 dsh `ctx.llm` 作为规划器模型来源（以及可选的 structured decider）**：见上节，
+  `runtime.provider: dsh:<model>` + `runtime.dshLlmProvider` 已实现并通过假 `ctx.llm` / 假 OpenAI 桥测试；
+  `runtime.decider: structured:dsh:<model>` 复用同一 Freefall structured decider + 桥。仍缺：
+  - [~] **用 dsh `ctx.llm` 作为安全闸门 / `oceandive_decide` 的 decider**：只有 Freefall 的 JSON
+    `structured:dsh:<model>` 路径可用（需显式配置且需要模型输出合法 JSON）；原生的 decisions API 后端
+    （OpenAI Decisions、Jev、Nemotron）仍独立。保持本地 `local` 启发式兜底是安全默认，未验证模型 decider 在
+    安全闸门上的可靠性与延迟。
   - [ ] **真实 dsh profile 中的 `ctx.llm` 路由联调**：当前用假 `ctx.llm` 流和假 OpenAI SSE 服务器验证协议；
     未在真实 dsh 会话中调用真实 DeepSeek 模型（需要密钥）。
   - [ ] **非视觉规划模型**：如果 dsh 所选模型不支持图像，Freefall 仍会发送屏幕帧；桥按 dsh 模型适配器的
@@ -161,8 +167,8 @@ background/私有目标捕获仍是缺口。
 - [ ] **真实 Freefall 应用联调**：没有可用的真实应用客户端；外部 brain 的协议按 0.2.0 `Bridge`/`Session.call`
   1:1 实现并由假服务器覆盖，但应用侧确认（非 dsh approval）、pointer/私有捕获、background、overlay 未联调。
 - [ ] **外部 brain 的 Live/WS**：插件只走控制通道，不代理 WebSocket 会话，也不支持 `live.start/stop`。
-- [ ] **平台验证**：dsh 插件本身未在真实 Windows 主机启动；dsh 0.3.0-rc.2 仅做源码级 API 对照；Linux 的输入监控
-  与真实输入不可用。
+- [ ] **平台验证**：dsh 插件本身未在真实 Windows 主机启动；dsh 0.3.0-rc.2 仅对既有 API 做过源码级对照（新增
+  `dsh-llm` 消息构造与 `ctx.llm` 桥未在 0.3 上验证）；Linux 的输入监控与真实输入不可用。
 - [ ] **npm 发布**：npm 拒绝新建包名 `oceanDive`（大小写混合），目前只发布 GitHub Release tarball，未自动化 npm。
 
 ### 测试缺口（诚实清单）

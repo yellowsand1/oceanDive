@@ -19,13 +19,15 @@
   loopback-only OpenAI Chat Completions compatible bridge (`src/llm-proxy.ts`, per-start bearer token). The bundled
   runtime registers a `dsh` Freefall provider that sends planner requests (messages, streamed text deltas, usage) and
   screen images (stored through dsh attachments before becoming `ImageBlock`s) to dsh's `ctx.llm`, so a DeepSeek
-  provider configured only inside dsh can plan `run_task` without `DEEPSEEK_API_KEY` in Freefall's environment. Only
-  the planner is routed; `decide` and the safety-gate decider keep Freefall's decider / offline `local` fallback.
-  Direct Freefall providers such as `deepseek:deepseek-flash` remain available unchanged.
+  provider configured only inside dsh can plan `run_task` without `DEEPSEEK_API_KEY` in Freefall's environment.
+  Freefall's JSON `structured:dsh:<model>` decider can use the same bridge when explicitly configured (for example
+  `runtime.decider: structured:dsh:<model>`); native decision backends and the default/offline `local` fallback are
+  unchanged. Direct Freefall providers such as `deepseek:deepseek-flash` remain available unchanged.
 - New tests: `tests/confirm.test.ts` (4), `tests/llm-proxy.test.ts` (4), `OceanDiveService` approval routing and LLM
   bridge startup in `tests/runtime.test.ts` (now 15), config validation in `tests/unit.test.ts`, and runtime smoke
   checks for kill switch, user-input interruption, confirmation bridge, monitor refusal, capture tuning and the
-  `dsh:<model>` planner route through a fake OpenAI-compatible bridge (46 checks total). `pnpm test` now runs 7 files
+  `dsh:<model>` planner route and `structured:dsh:<model>` decider through a fake OpenAI-compatible bridge (47 checks
+  total). `pnpm test` now runs 7 files
   / 85 tests. Added `docs/gaps.md` with the honest gap audit and roadmap, and updated READMEs, Skill and
   reverse-engineering notes.
 - Expanded bundled-runtime coverage: unit tests for venv/bootstrap failures, requirements stamp invalidation,
