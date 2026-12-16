@@ -293,7 +293,9 @@ FREEFALL_SRC=refs/freefall/src pnpm run oracle   # defaults to refs/freefall/src
 asserts the TypeScript port returns identical results for every one of them. On top of that, `tests/plugin.test.ts`
 mounts the real Cordis service against a fake control server and checks every tool's canonical output against its
 declared output schema, and `tests/bridge.test.ts` covers the transport, protocol errors, timeouts, aborts and the
-Windows endpoint flow.
+Windows endpoint flow. The fixture is generated with Python 3.11; Python 3.12 changed float `sum()` to a compensated
+sum, which shifts `LocalDecider` choice probabilities by one unit in the last place, so the CI oracle job pins Python
+3.11.
 
 Source layout:
 

@@ -8,6 +8,10 @@ port against the original behavior offline.
 
 Usage:
     FREEFALL_SRC=refs/freefall/src python3 scripts/oracle.py
+
+Generate with Python 3.11: Python 3.12 changed the built-in float sum() to a
+compensated sum, which moves LocalDecider choice probabilities by one ulp and
+would make the committed fixture look drifted.
 """
 from __future__ import annotations
 
