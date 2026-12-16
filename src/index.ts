@@ -1,0 +1,44 @@
+/** oceanDive: Freefall screen-agent capabilities for DeepSeek Harness. @module oceanDive */
+
+import { OceanDiveService } from './service.ts'
+
+export default OceanDiveService
+
+export { OceanDiveService } from './service.ts'
+export type { ObserveOptions } from './service.ts'
+
+export {
+  CHECK_PLATFORMS, Config, DEFAULT_CHECK_CONFIG, DEFAULT_TIMEOUT_MS, resolveConfig,
+} from './config.ts'
+export type {
+  CheckPlatform, OceanDiveCheckConfig, OceanDiveConfig, ResolvedOceanDiveCheckConfig, ResolvedOceanDiveConfig,
+} from './config.ts'
+
+export {
+  OceanDiveError, OceanDiveOfflineError, OceanDiveProtocolError, OceanDiveRemoteError, OceanDiveTimeoutError,
+} from './errors.ts'
+export type { OceanDiveErrorCode } from './errors.ts'
+
+export {
+  CONTROL_DIR, DEFAULT_PORT, OCEANDIVE_MODES, QUESTION_KINDS, controlEndpointFile, controlSocketPath,
+  parseActResult, parseAnswer, parseAnswers, parseObservation, parseTask, parseTasks,
+} from './protocol.ts'
+export type {
+  DecisionAnswer, DecisionQuestion, OceanDiveMode, OceanDiveTask, QuestionKind, RawObservation,
+} from './protocol.ts'
+
+export { OceanDiveClient } from './bridge.ts'
+export type { CallOptions, OceanDiveClientOptions, RunTaskArgs } from './bridge.ts'
+
+export { jpegSize } from './jpeg.ts'
+export type { JpegSize } from './jpeg.ts'
+
+export { runCheck, runInstant } from './operations.ts'
+export type {
+  CheckLineResult, CheckParams, CheckResult, InstantParams, InstantResult,
+} from './operations.ts'
+
+export { OCEANDIVE_SKILL, OCEANDIVE_SKILL_CONTENT, OCEANDIVE_SKILL_NAME } from './skill.ts'
+
+export { OCEANDIVE_TOOL_NAMES, createOceanDiveTools } from './tools.ts'
+export type { OceanDiveToolsHost, ObservationValue } from './tools.ts'

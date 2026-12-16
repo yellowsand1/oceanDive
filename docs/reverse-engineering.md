@@ -1,0 +1,306 @@
+# Freefall 逆向分析与 oceanDive 插件移植说明
+
+本文记录对 `yellowsand1/freefall`（Freefall 0.2.0，上游为 `walidboulanouar/freefall`，MIT）的逆向分析结论，以及
+`oceanDive` 插件的设计、移植与验证方法。文末附英文摘要。
+
+## TL;DR
+
+- Freefall 由 **Python brain**（`src/freefall/`，96 个 `.py` 文件，约 2.4 万行）、**macOS Swift 客户端**（`app/`）和
+  **Rust 客户端/协议 crate**（`clients/`，含 Windows/Linux 客户端与两个"Rust brain"纯逻辑 crate）组成。
+- 客户端与 brain 之间是 **WebSocket 会话协议 v1**（`ws://127.0.0.1:8765/v1/session`，JSON envelope + 13 字节二进制媒体头）。
+  这是"应用 → brain"的方向，插件**不**实现这一侧。
+- brain 另开一个 **仅本机、仅属主可用的控制通道**（POSIX unix socket `~/.freefall/control-<port>.sock`；Windows 为回环
+  TCP + `control-<port>.json` 里的随机 token），协议是一问一答的 NDJSON：`{op, ...args}` →
+  `{value}` / `{error}` / `{offline: true}`。`freefall mcp`（MCP 服务器）就是这条通道的客户端；**本插件使用同一条通道**。
+- 控制通道有 8 个操作：`observe`、`act`、`decide`、`run_task`、`task_status`、`tasks`、`stop`、`set_mode`。其中
+  `act`/`decide`/`run_task`/`tasks`/`set_mode` 在 brain 内走完整的规划器/决策器/安全闸门/模式校验链路，插件无法绕过。
+- Freefall 的**纯逻辑**可以脱离依赖直接运行（`PYTHONPATH=src python3`），因此被逐行移植到 TypeScript 做成了插件的
+  离线能力（`oceandive_check`、`oceandive_instant`），并用 Freefall 自身的 Python 模块生成 1,440 条差分测试用例做等价性验证。
+  Freefall 仓库自己也在 `clients/brain/{gate,lines}` 做了同样思路的 Rust 移植与 parity 测试，本插件延续了这一做法。
+- 插件是 dsh 的一个 bundle：一个 Cordis `Service`（`ctx.oceandive`）、11 个 `defineTool` 工具、一个运行时 Skill
+  `oceandive`；不访问网络、不保存凭据、不自行注入任何输入。
+
+## 1. 仓库结构（Freefall 0.2.0）
+
+```
+src/freefall/             Python brain（__version__ = "0.2.0"）
+  server/                 WebSocket 会话（session.py 1457 行）+ 控制通道（__init__.py）
+  mcp/__init__.py         freefall mcp：Bridge（控制通道客户端）+ MCP 工具定义
+  commands.py             命令行语法与解析（715 行）
+  draw.py                 覆盖层绘制语法（box / circle / arrow / card / answer / pen ...）
+  instant.py              即时命令：短语 → Intent → 命令行（420 行）
+  decide/base.py          决策契约（Question / Answer / Decider / MalformedDecision）
+  decide/local.py         离线启发式决策器 LocalDecider（259 行）
+  safety/gate.py          安全闸门 SafetyGate（896 行）
+  brain/stream_guard.py   流式文本去重/乱序/重启守卫（127 行）
+  open_links.py           open 的 URL 规则；platforms.py 平台规则；act/keys.py 按键名与组合键
+  capture/ audio/ live/ providers/ tasks/ point/ ...   其余运行期模块
+app/                      macOS Swift 应用（截屏、语音、输入注入、绘制覆盖层、FixtureApp）
+clients/                  Rust workspace：protocol、core、windows、linux、brain/{pycompat,gate,lines}
+protocol/                 freefall-protocol.v1.json（JSON Schema 2020-12）+ README
+tests/                    brain 测试（含协议一致性测试）
+```
+
+`clients/MONOREPO.md` 说明了各实现的职责：brain 负责规划，每个 OS 的客户端负责截屏、读无障碍树与注入输入，所有实现
+共用 `protocol/` 里的同一份协议并由测试互相校验。`clients/brain/gate` 与 `clients/brain/lines` 是 brain 的 Rust 移植
+（目前是纯规则与语法部分），以 Python 为参考实现跑 parity 测试。
+
+## 2. 会话协议 v1（应用 ↔ brain，插件不直接使用）
+
+- 端点：`ws://127.0.0.1:8765/v1/session`（`server/serve` 监听；`Hub.websocket` 对路径不是 `/v1/session` 的连接以 1008 关闭）。
+- 文本帧：每条是一个 JSON envelope `{type, id, session, ts, data}`；`type` 为事件名，`data` 为该事件的负载。完整事件表
+  与负载 schema 在 `protocol/freefall-protocol.v1.json`，未知字段会被拒绝（`additionalProperties: false`）。
+- 二进制帧：13 字节头 `struct.Struct(">BdI")` = 1 字节 kind + 8 字节双精度时间戳 + 4 字节序号，后接负载。kind 2 为
+  麦克风 PCM16 24 kHz，kind 3 为 agent 语音（`Session.emit_media`）；其它 kind 由客户端处理（`Session.media`）。
+- 首条消息必须是 `session.create`（`type` + 对象 `data`，10 秒超时），否则关闭连接；`session.created` 回报
+  `brain: "freefall/0.2"`、provider、decider、`voice_local` 等。
+- 客户端规则（`protocol/README.md`）：dry-run 是默认模式；guide 模式下客户端自己拒绝一切输入类命令；`session.create.platform`
+  决定 brain 为哪个键盘规划（非 macOS 用 ctrl 快捷键，`cmd` 映射到 Windows/Super 键）；私有模式下安全输入框及其子树
+  从不读取；Esc 连按两次是急停（`computer.input.nack` scope `escape`）。
+
+插件只作为"外部控制者"（与 `freefall mcp` 同级）接入，全部通过下一节的控制通道，避免重复实现客户端。
+
+## 3. 本地控制通道（`freefall mcp` 与插件实际使用的接口）
+
+实现：`src/freefall/server/__init__.py`（`Hub.control`、`socket_path`、`_start_windows_control`）与
+`src/freefall/server/session.py`（`Session.call`）；客户端参考实现是 `src/freefall/mcp/__init__.py` 的 `Bridge`。
+
+### 3.1 端点与鉴权
+
+| 平台 | 位置 | 保护 |
+|---|---|---|
+| POSIX | `~/.freefall/control-<port>.sock`（`port` 默认 8765） | `~/.freefall` 必须为 0700 且属主是当前用户（否则 `PermissionError`）；socket 文件由 `asyncio.start_unix_server` 创建 |
+| Windows | `~/.freefall/control-<port>.json`，内容 `{"port": <loopback 端口>, "token": "<64 hex>"}` | 只监听 `127.0.0.1`；每个请求必须带 `token`，服务端用 `hmac.compare_digest` 校验；文件临时写入后 `os.replace`，退出时删除 |
+
+目录由 `socket_path()` 在启动时创建/收紧权限（如果目录是本人所有、组/其他可读但不可写，会被 chmod 0700；否则报错）。
+POSIX 下不校验对端身份，但依赖目录权限保证只有属主能连；Windows 下 token 是一次性的（`secrets.token_hex(32)`）。
+
+### 3.2 帧格式
+
+一次连接一个请求：客户端写入一行 JSON `{op, ...args}\n`（Windows 额外带 `token`，服务端先 `pop` 再比较），服务端读取
+一行（5 秒超时，`limit` 客户端侧 16 MiB / 服务端读取 `readline`），写回一行 JSON 后关闭连接：
+
+- `{"value": <任意 JSON>}`：成功；
+- `{"error": "<字符串>"}`：失败（未知操作、模式不可用、需要 drive 授权、未知任务、无效命令批等）；
+- `{"offline": true}`：brain 在运行，但当前没有任何应用会话连接；
+- 多于一个应用会话连接时返回 `{"error": "connect only one app for MCP control"}`；
+- 任何未预期异常 → `{"error": "control request failed"}`（不泄露 traceback）。
+
+`freefall mcp` 的 `Bridge.call(op, **args)` 先尝试控制通道（`FREEFALL_PORT` 环境变量，默认 8765；Windows 下读
+endpoint 文件，`unauthorized` 视为旧 endpoint 并回退）；控制通道不可用或返回 `offline` 时，它在进程内自建
+`Session(load_config())`（本地抓屏、仅 dry-run）。**本插件不实现进程内回退**：Freefall 的抓屏/输入在 Python 侧有
+ScreenCaptureKit、TCC 权限等系统依赖，插件只报告带修复建议的 `OCEANDIVE_OFFLINE` 错误。
+
+### 3.3 操作表（`Session.call`）
+
+| op | 参数 | 返回值（`value`） | 备注 |
+|---|---|---|---|
+| `observe` | — | `{jpeg: base64, seq, label, mode, tasks}` | `label` 是 brain 状态字符串（如 `Listening`）；`tasks` 同 `tasks` 操作；无帧时 `error: "no screen frame"` |
+| `act` | `lines: string[]` | `string[]`（`brain().raw(lines)` 的 `confirmed`） | brain 先 `parse_line` 校验整批（含元素表与帧尺寸），任一行非法则 `error: "invalid command batch"`；每行经过与规划器相同的模式检查、安全闸门、客户端确认；某行被 deny/打断则停止；返回每行的结果说明（含 `(skipped: ...)`、`(refused: ...)`、`(denied: ...)`、`(error: ...)` 等） |
+| `decide` | `questions: [{name, kind, instructions, options?, levels?}]` | `Answer[]` 的 `asdict` | 用 brain 配置的决策器（`cfg.decider`，无 key 时退回 `local`）；把最近帧作为图片传给决策器 |
+| `run_task` | `text, mode?, provider?, decider?` | 任务描述（`describe(t)`） | 以 `user=False` 启动（MCP/模型来源，origin 记为 `model`）；先尝试 routine 与即时命令，再交给规划器；`mode` 缺省用当前模式；`validate_mode` 要求客户端支持该模式，`drive` 还要求 `consent` |
+| `task_status` | `id: number` | 任务描述 | 未知 id → `error: "unknown task"` |
+| `tasks` | — | 任务描述数组 | 任务 `{task_id, title, state, notes, origin}`，`state` 为 `active`/`queued`/`done`，被 `stop` 过的显示 `stopped` |
+| `stop` | — | `{stopped: true}` | 取消当前任务与待执行命令，之后需要新帧才能继续 |
+| `set_mode` | `mode` | `{mode}` | 仅空闲时允许（先 `idle()`）；`validate_mode`：模式必须是会话支持的模式，`drive` 需要应用显式授权 |
+
+`freefall mcp` 的 `freefall_point` 不是独立 op：MCP 工具把指令转义成一行 `point "..."`，调用 `act`（`lines=[...]`）。`freefall mcp` 的
+`freefall_observe` 把 `jpeg` 从结果里 `pop` 出来，返回文本 JSON + MCP 图片内容；本插件对应地返回 JSON 摘要 + dsh 图片块
+（先保存到 attachment 服务）。
+
+## 4. 移植到 TypeScript 的纯逻辑
+
+| Freefall 源文件 | 行数 | 插件文件 | 内容 |
+|---|---:|---|---|
+| `commands.py` | 715 | `src/core/commands.ts` | 命令行解析 `parse_line`、`LineParser` 流式解析（围栏代码块、prose 收集、`parse_all`）、`grid_to_frame`、`format_command`、`describe_command`、元素表与元素文本、`coordinate_space` / `model_space` |
+| `draw.py` | 656 | `src/core/draw.ts` | 全部绘制动词（含 `el_*` 元素绘制）、选项（color/icon/width/speed/straight/keep/id）、`asks_for_secret`、`strip_links`、`tokenize`、`parse_draw`、`format_line`、`to_frame`、`is_legacy`、`text_of` |
+| `safety/gate.py` | 896 | `src/core/gate.ts` | deny 文本规则（macOS 通用 + Windows 专用，含原子组模拟）、确认/关闭/发送/安全组合键、`ruleCheck`、`fastPath`（`fastAllow`/`fastField`）、`risk`、floor 规则、`assess`、`orderedVerdict`、`finalize`（held 状态、confirmations off、live 确认） |
+| `instant.py` | 420 | `src/core/instant.ts` | 即时短语正则表（`SCROLL`、`PRESS`、`CLICK`、`TYPE`、`OPEN`、`REPEAT` 等）、浏览器限定短语、`match`、`plan`、`pointer_in_frame` |
+| `decide/local.py` | 259 | `src/core/local-decider.ts` | `risky` / `imperative` / `risk_level` 及其多语言正则、不可见字符与 37 对西里尔/希腊形近字归一化、`LocalDecider.decide`（predicate/choice/score） |
+| `decide/base.py` | 140 | `src/core/decide.ts` | `Question`/`Answer`/`Decider` 类型与 `MalformedDecision`、问题构造器 |
+| `brain/stream_guard.py` | 127 | `src/core/stream-guard.ts` | `StreamGuard`：基于 `(text, offset, attempt)` 的去重、乱序等待、重启/分歧检测 |
+| `open_links.py` | 53 | `src/core/open-links.ts` | `instant_link`、`link_error`、`urlsplit` 子集、端口/主机校验、UTF-8 `unquote` |
+| `act/keys.py`、`platforms.py` | — | `src/core/keys.ts`、`src/core/platforms.ts` | 键名/别名/修饰键位、`parse_combo`；`resolve_platform`（`None` → 宿主 OS，`win32` → windows，否则 macOS） |
+
+### 4.1 Python 与 JavaScript 语义差异的处理
+
+- `round()`：Python 银行家舍入，JS `Math.round` 不是 → `pyRound`（ties to even）。用于网格坐标换算与 `plan` 的页滚动像素。
+- `str.isprintable()`：JS 无对应物 → 按 Unicode 类别 `Cc/Cf/Cs/Co/Cn/Zl/Zp/Zs`（空格除外）判定 `isPrintable`。
+- 正则边界与 `\w`/`\d`：Python 默认 Unicode 语义（`\w` 含字母数字下划线、`\d` 含全角数字等）→ 用 `(?<![\p{L}\p{N}_])` /
+  `(?![\p{L}\p{N}_])` 并加 `u` 标志；`\d` 用 `[0-9]` 或显式 `\p{Nd}` 视原意而定。
+- NFKC + casefold：JS `normalize('NFKC')` 后手写 `caseFold`（处理 `ß→ss`、`ς→σ` 等）用于形近字/不可见字符归一化。
+- Python 占有量词（`\s*+`、`\s++`、`[^)]*+`、`` [^`]*+ ``）在 JS 中不存在 → 用 `(?=(?<n>...))\k<n>` 原子组模拟。
+- `re.X`（verbose）模式：JS 无此标志 → 手工压缩为等价的单行模式，保留分组编号/命名组。
+- 字符串长度为码点数：JS `.length` 是 UTF-16 码元 → `charLength`（`[...s].length`）用于长度上限校验。
+- f-string 中的 `!r`：Python `repr()` 单引号优先、必要时双引号 → `pyRepr`；`ValueError` 消息中的元组表示 → `pyTuple`。
+- `urllib.parse.urlsplit` 的宽松/异常行为：手写子集 `urlsplit`、`hostnameOf`、`portOf`（区分缺省端口 `None` 与显式 `:0`，
+  未加方括号的多冒号 netloc 视为非法），`unquote` 按 UTF-8 替换错误解码。
+
+这些差异在差分 oracle 中都有覆盖（例如错误消息文本、拒绝原因、risk 分数、边界坐标）。
+
+## 5. 插件设计
+
+### 5.1 分层
+
+```
+dsh (Cordis)
+  └─ OceanDiveService (src/service.ts, ctx.oceandive)     注册工具 + Skill；观察帧 → attachment
+       ├─ createOceanDiveTools (src/tools.ts)             11 个 defineTool：schema / render / execute
+       ├─ runInstant / runCheck (src/operations.ts)      离线纯逻辑（移植的 core）
+       ├─ OceanDiveClient (src/bridge.ts)                 控制通道 NDJSON 客户端 + 类型化封装
+       │    └─ protocol.ts (校验器/常量)  errors.ts (OCEANDIVE_* 错误码)
+       ├─ jpeg.ts                                        JPEG SOF 尺寸解析（帧像素尺寸）
+       ├─ config.ts                                      Schemastery Config + resolveConfig
+       └─ skill.ts                                       运行时 Skill `oceandive`
+```
+
+- `OceanDiveService extends Service`：`static inject = ['tools', 'skills']`、`static Config = Config`；构造函数中解析配置、创建
+  `OceanDiveClient`，用 `ctx.effect(() => ctx.tools.register(tool))` 注册 11 个工具，`config.skill` 为真时注册 Skill。卸载/
+  热重载时 Cordis 运行 disposer，工具与 Skill 一并移除。
+- 对外暴露的方法：`observe({includeImage, signal})`、`act(lines, signal)`、`instant(params)`、`check(params)`、
+  `decide(questions, signal)`、`runTask(args, signal)`、`taskStatus(id, signal)`、`tasks(signal)`、`point(instruction, signal)`、
+  `stop(signal)`、`setMode(mode, signal)`。其他插件可 `inject: ['oceandive']` 后直接调用。
+- 工具统一用 `defineTool`：参数 schema（隐式开放对象；嵌套对象显式 `additionalProperties: false`）、`output.schema`（规范输出
+  schema，执行器会校验）、`output.render`（文本或 文本+图片块）、`presentCall`（UI 卡片提示）。所有在线返回值都先经
+  `protocol.ts` 的运行时校验（`parseObservation`/`parseTask`/`parseAnswers` 等），协议漂移时抛 `OceanDiveProtocolError` 而不是
+  把脏数据交给 schema 校验报 `INVALID_TOOL_OUTPUT`。
+- **observe 的图片**：brain 只给 base64 JPEG，没有宽高字段。插件解码 JPEG（`src/jpeg.ts` 扫描 marker，读第一个
+  SOF0–SOF15 段，跳过 DHT C4/JPG C8/DAC CC），得到帧像素宽高；再把原始字节交给 `ctx.get('attachments')?.saveImage({data,
+  mediaType: 'image/jpeg', name: 'oceandive-frame-<seq>.jpg'})`。规范输出里 `width`/`height` 永远是帧像素尺寸（命令坐标空间），
+  `image` 是 attachment 引用（归一化后的宽高可能不同）。附件服务缺失或保存失败时返回 `image: null` 与 `imageNote`，帧元数据
+  仍然可用。
+- **错误语义**：`OceanDiveOfflineError`（`OCEANDIVE_OFFLINE`：socket 不存在/连接被拒 → 提示 `freefall serve` 或打开应用并检查
+  `port`；返回 `{offline:true}` → 提示 brain 在但应用未连接；Windows `unauthorized` → 提示旧 endpoint 文件）、
+  `OceanDiveRemoteError`（`OCEANDIVE_REMOTE`：保留原始 `error` 字符串并对 `unknown task`、`drive requires explicit app consent`、
+  `mode unavailable on this client` 追加可操作提示）、`OceanDiveTimeoutError`、`OceanDiveProtocolError`、`OCEANDIVE_INSTANT`
+  （`plan` 的 `InstantError`，如无指针时点击）、`OCEANDIVE_NO_FRAME`（即时命令匹配但既无 width/height 又无法从 brain 取帧）。
+- **取消与超时**：`exec.signal` 透传到每次 `exchange`；连接、写入、读取都可被中止；单次请求有 `timeoutMs` 上限（默认 120 秒），
+  连接阶段另有 5 秒上限；超时/中止时销毁 socket，不在后台遗留任务。
+- **参数校验**：`defineTool` 自带的 JSON Schema 校验先拦截类型/枚举/整数错误；execute 内再做语义校验
+  （`oceandive_act` 空列表/空行/内嵌换行、`oceandive_instant` width/height 与 pointer_x/pointer_y 成对、正数；`oceandive_check`
+  threshold 0–1、levels 2–10；`oceandive_decide` choice 必须有非空 options、score 的 levels 2–10；`oceandive_run_task` 非空
+  text/provider/decider），违规抛 `ToolArgsError`。`oceandive_decide` 只向 brain 发送各类问题文档化的字段（choice 的
+  `options`、score 的 `levels`），与 `freefall mcp` 的 `Decision` 模型一致。
+
+### 5.2 工具与 `freefall mcp` 的对应关系
+
+| 本插件工具 | Freefall MCP 工具 / brain op | 差异 |
+|---|---|---|
+| `oceandive_observe` | `freefall_observe` / `observe` | dsh 图片块 + attachment；解析 JPEG 得到帧宽高；`include_image:false` 可跳过图片；附件缺失/失败时降级为元数据 + `imageNote` |
+| `oceandive_act` | `freefall_act` / `act` | 同样的行批；执行前做结构性校验；`exec.signal` 可取消 |
+| `oceandive_decide` | `freefall_decide` / `decide` | 同样的 Question 形状（`levels` 2..10）；返回前归一化/校验 Answer |
+| `oceandive_run_task` | `freefall_run_task` / `run_task` | 相同参数 `text/mode/provider/decider` |
+| `oceandive_task_status` | `freefall_task_status` / `task_status` | 参数名 `task_id`（MCP 为 `id`），发送时映射为 `id` |
+| `oceandive_tasks` | `freefall_tasks` / `tasks` | 归一化任务字段 |
+| `oceandive_point` | `freefall_point` / `act` + `point "..."` | 相同的 `\`、`"` 转义规则 |
+| `oceandive_stop` | `freefall_stop` / `stop` | 相同 |
+| `oceandive_set_mode` | `freefall_set_mode` / `set_mode` | 相同；常见错误追加提示 |
+| `oceandive_instant` | —（新增，离线） | 移植 `instant.match`/`instant.plan`；帧尺寸取参数或 brain 最新 `observe`；只规划不执行 |
+| `oceandive_check` | —（新增，离线） | 移植 `SafetyGate` + `LocalDecider`；逐行评估，跨行维护 hold/release 状态；返回逐行 verdict 与计数 |
+
+### 5.3 运行时 Skill
+
+`src/skill.ts` 注册 `name: 'oceandive'`、`source: 'runtime'` 的 Skill，内容涵盖：工具表、观察→选最小机制→检查风险→执行→验证→停止
+的循环、完整命令语法与 `#N` 元素引用的在线/离线差异、四种模式、安全规则（不得绕过闸门/不得以任何形式索要凭据、Esc 两次急停）、
+即时命令列表、`oceandive_decide` 的问题形状、离线行为与 `OCEANDIVE_OFFLINE` 的处理建议。
+
+### 5.4 配置
+
+`port`（8765）、`socketPath`（可选覆盖）、`timeoutMs`（120000）、`skill`（true）、`check.{confirmations=true, threshold=0.6,
+levels=5, platform='auto', fastPath=true, timeoutMs=2500}`。`resolveConfig` 在 schema 之外再做一次范围校验，供直接构造服务/测试
+使用。`check.platform: 'auto'` 与 `Freefall` 的 `platform=None` 一致：由宿主 OS 决定（`win32` → windows，否则 macos）。
+
+## 6. 验证方法
+
+### 6.1 差分 oracle（Python 参考实现 ↔ TypeScript 移植）
+
+`scripts/oracle.py` 把 `refs/freefall/src`（可用 `FREEFALL_SRC` 覆盖）加入 `sys.path`，直接导入 Freefall 的 `commands`、`draw`、`instant`、`decide.base`、
+`decide.local`、`safety.gate`、`open_links`、`brain.stream_guard`（这些模块不依赖 websockets 等运行期依赖），运行语料并写出
+`tests/fixtures/oracle.json`。`tests/oracle.test.ts` 用 TypeScript 移植重放同一批输入并逐字段深比较。
+
+当前夹具（Freefall 0.2.0 生成）：
+
+| 分组 | 数量 | 覆盖内容 |
+|---|---:|---|
+| `parse` | 428 | 全部动词/别名/绘制/选项/引号/边界/元素表（含禁用元素、安全输入框、对话框）、无元素表时的拒绝原因、prose、非法输入（错误消息文本一致） |
+| `stream` | 21 | `LineParser` 整段与分块流（代码围栏、未闭合引号、norm1000 网格换算） |
+| `instant` | 618 | 全部即时短语 × app（Safari/Chrome/Firefox/Mail/none）与平台、重复窗口（again/a little more/another page）、`plan` 及无指针点击错误 |
+| `plan` | 13 | 帧尺寸/指针/越界指针/页滚动 |
+| `decider` | 58 | `risky`/`imperative`/`risk_level`（默认/3/10 级）与 `LocalDecider.decide` 的五类问题（排除 `latency_ms`） |
+| `gate` | 95 | `assess`+`finalize`：deny 规则、确认/关闭/发送组合键、fast path（`press #2` / `type #2 "..."`）、floor、confirmations off、平台差异（Windows `del`/`format` 与关闭组合键）、hold 状态跨行、元素命令 |
+| `links` | 48 | `instant_link` / `link_error`（mailto 字段、端口、userinfo、非 ASCII 域名、非法 scheme 等） |
+| `format` | 142 | `format_command`、`describe_command`、`format_draw_line`、`draw.to_frame`、`is_legacy`、`text_of` |
+| `guard` | 17 | `StreamGuard`：字符串直通、顺序/重复/重叠/乱序 delta、空洞、重启（相同/更长/分歧/行内）、旧 attempt、负偏移、同位置不同文本、超过 `MAX_PENDING`、plain 后再 delta |
+
+测试过程中实际发现并修复的偏差：`linkError` 把"没有端口"误当成端口 0（`url.port is None` ≠ `0`）；`parseLine` 错误消息用
+`JSON.stringify` 而非 Python `repr` 引号；`card`/`answer` 文本在 `asksForSecret` 检查之前就提前返回（Python 在两个分支之后
+统一检查）；`COORDINATE_SPACES` 元组表示；以及 `bridge.normalizeQuestion` 需按 kind 只带 `options`/`levels`。
+
+### 6.2 单元与集成测试
+
+- `tests/plugin.test.ts`：真实 Cordis `new Context()` + `ctx.provide` 假 `tools`/`skills`/`attachments` 服务，`ctx.plugin(OceanDiveService,
+  config)`；用假 unix socket 控制服务器（实现与 `Hub.control` 相同的 NDJSON 应答）跑通 11 个工具；每个工具的成功输出都用
+  `validateJsonSchemaValue(tool.output.schema, value)` 校验；检查 render 的文本/图片块、附件保存参数与失败降级、参数校验、
+  错误映射、卸载/重挂、`skill: false`、`defineTool` 的参数 schema 拦截。
+- `tests/bridge.test.ts`：unix socket 与 Windows endpoint（`platform: 'win32'` + 回环 TCP 服务器校验 token）两条传输路径；离线、
+  `{error}`、超时后恢复、预中止/在途中止、无响应关闭、非 JSON、形状错误、`unauthorized` 旧 endpoint、endpoint 缺失/畸形。
+- `tests/oracle.test.ts`：上述 1,440 条差分用例。
+
+### 6.3 真实 dsh 验证
+
+用全局安装的 `dsh 0.2.2-rc.1`（Node 24.14）在临时 `DSH_HOME` 中：
+
+1. `dsh plugin --profile ff add ./oceanDive` 成功安装为 `link:` 依赖并加入 `dsh.profile.bundles`；`--dump-config` 显示
+   `# == oceanDive` 与 `- id: oceandive / name: oceanDive`。
+2. 以 `web` 模板建 profile（`--from-default-profile web`），再次 `dsh plugin add`，启动 `dsh --profile ffw --no-open --port 0
+   --host 127.0.0.1`：服务正常启动，无插件错误。
+3. 通过 `--patch` 挂一个探针插件（`inject: ['tools','skills','oceandive']`）：确认 `ctx.oceandive` 可用、`ctx.tools.schemas()`
+   中有全部 11 个 `oceandive_*` 工具、`ctx.skills.get('oceandive')` 返回 `source=runtime` 的 7,431 字符 Skill。
+4. 探针同时启动假控制服务器，通过 `--patch` 覆盖 `oceandive` 行的 `socketPath`，调用真实 `ctx.tools.execute`（JSON 字符串参数
+   → dsh 参数校验 → execute → 输出 schema 校验 → render）：11 个 `oceandive_*` 工具全部成功——`oceandive_observe` 在真实
+   附件服务下保存 `oceandive-frame-3.jpg` 并返回 dsh 图片块，`oceandive_point` 按规则转义，`oceandive_decide` 返回归一化答案，
+   任务与模式工具往返正常；非法枚举（`mode: "turbo"`）与缺少 choice options 的调用被 executor 以 `invalid arguments` 拒绝。
+5. `pnpm pack` 生成 `oceanDive-0.1.0.tgz`（含 `lib/` 编译产物、`src/`、docs 与 patch），再以 tarball 安装到另一个
+   web 模板 profile（`dsh plugin add ./oceanDive-0.1.0.tgz`），`--dump-config` 与同样的探针执行结果一致，证明发布包路径可用。
+
+限制：构建环境没有 Freefall 安装包与 Python 运行期依赖（websockets 等），因此**没有**对真实 brain/应用联调；协议实现按
+Freefall 0.2.0 的 `Bridge`/`Session.call` 1:1 复刻，并由假服务器测试覆盖。dsh 0.3.0-rc.2 只做了源码级 API 对照，未启动。
+Windows 路径用 `platform: 'win32'` 在 macOS 上以回环 TCP 假服务器验证，未在真实 Windows 主机运行。
+
+## 7. 安全性评估
+
+- 控制通道仅本机：POSIX 依赖 `~/.freefall` 目录权限（0700，属主校验），Windows 依赖回环绑定 + 每次运行随机 token；插件不监听
+  任何端口，不发起外网连接，无遥测。
+- 插件把 brain 返回的 JPEG 交给 dsh 附件服务保存（仅在 `oceandive_observe` 且附件服务可用时），不写其他文件、不读写配置/凭据。
+- 所有输入类动作经 brain；`run_task` 以 `user=False` 来源启动（与 MCP 相同），不会被应用误当成用户任务记忆。
+- `oceandive_check` 是离线启发式预览，不构成授权；文档与 Skill 都明确禁止用它绕过 brain 的拒绝或确认。
+- 工具输出经运行时校验 + 输出 schema 双重约束；对 brain 响应有 64 MiB 行上限与超时/中止处理。
+
+## 8. 英文摘要（English summary）
+
+`yellowsand1/freefall` (Freefall 0.2.0) is a voice-and-screen computer-use agent: a Python "brain" (96 files, ~24k LOC),
+a macOS Swift app, and Rust protocol/client crates. The app and brain speak a WebSocket session protocol v1
+(`ws://127.0.0.1:8765/v1/session`, JSON envelope `{type,id,session,ts,data}`, binary media frames with a 13-byte `>BdI`
+header). External agents such as `freefall mcp` instead use an owner-only local control channel: a unix socket at
+`~/.freefall/control-<port>.sock` (directory `0700`) on POSIX, or a loopback TCP port with a token from
+`~/.freefall/control-<port>.json` on Windows. It is one NDJSON request/response per connection with envelope
+`{value}` / `{error}` / `{offline: true}` and eight operations: `observe`, `act`, `decide`, `run_task`, `task_status`,
+`tasks`, `stop`, `set_mode`. `act`, `decide`, `run_task` and `set_mode` run through the brain's real safety gate, modes
+and confirmations, so an external agent cannot bypass them.
+
+`oceanDive` is a DeepSeek Harness bundle that exposes that channel as a Cordis service (`ctx.oceandive`, inject
+`['tools','skills']`), eleven `defineTool` tools (`oceandive_observe`, `oceandive_act`, `oceandive_instant`,
+`oceandive_check`, `oceandive_decide`, `oceandive_run_task`, `oceandive_task_status`, `oceandive_tasks`, `oceandive_point`,
+`oceandive_stop`, `oceandive_set_mode`) and an `oceandive` runtime Skill. Two tools work offline: `oceandive_check` previews
+the safety gate with the ported `SafetyGate` + `LocalDecider`, and `oceandive_instant` plans instant phrases with the
+ported `instant` grammar. The TypeScript port in `src/core/` covers Freefall's pure logic (commands, draw, keys, open
+links, platforms, instant commands, decision contract, local decider, safety gate, stream guard) with explicit handling
+of Python/JS semantic differences (ties-to-even rounding, `isprintable`, Unicode boundaries, NFKC casefold, possessive
+quantifiers, verbose regexes, code-point length, `repr`). Equivalence is verified by a differential oracle generated
+from Freefall's own Python modules (`scripts/oracle.py`, 1,440 cases in `tests/fixtures/oracle.json`) that
+`tests/oracle.test.ts` replays against the port. The plugin was validated with unit/integration tests (real Cordis
+`Context`, fake control servers, output-schema validation via `validateJsonSchemaValue`, unix and Windows-token
+transports), and by installing the bundle into a temporary dsh 0.2.2-rc.1 profile and booting the web profile with a
+probe plugin that confirmed registration and executed tools through dsh's real tool executor. It was not run against a
+live Freefall brain/app (none available in the build environment), and dsh 0.3.0-rc.2 was checked at the API-source
+level only.
