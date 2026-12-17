@@ -177,12 +177,12 @@ function render(mounted: Mounted, name: string, args: Record<string, unknown>, v
 }
 
 describe('oceanDive plugin registration', () => {
-  it('registers the eleven model tools and the oceandive runtime Skill on ctx.oceandive', async () => {
+  it('registers the twelve model tools and the oceandive runtime Skill on ctx.oceandive', async () => {
     const brain = await startMiniBrain()
     const mounted = await mount({ socketPath: brain.socketPath })
     cleanups.push(mounted.dispose)
     expect([...mounted.tools.keys()]).toEqual([...OCEANDIVE_TOOL_NAMES])
-    expect(mounted.tools.size).toBe(11)
+    expect(mounted.tools.size).toBe(12)
     expect([...mounted.skills.keys()]).toEqual([OCEANDIVE_SKILL_NAME])
     expect(mounted.skills.get('oceandive')).toEqual(OCEANDIVE_SKILL)
     expect(mounted.service.config.port).toBe(8765)
@@ -199,6 +199,7 @@ describe('oceanDive plugin registration', () => {
       oceandive_run_task: { text: 'open Notes' },
       oceandive_task_status: { task_id: 1 },
       oceandive_tasks: {},
+      oceandive_history: {},
       oceandive_point: { instruction: 'Click Apply' },
       oceandive_stop: {},
       oceandive_set_mode: { mode: 'guide' },
@@ -222,7 +223,7 @@ describe('oceanDive plugin registration', () => {
     // The same context can mount the service again (hot reload shape).
     const fiber = await mounted.ctx.plugin(OceanDiveService, { socketPath: brain.socketPath })
     cleanups.push(async () => { await fiber.dispose() })
-    expect(mounted.tools.size).toBe(11)
+    expect(mounted.tools.size).toBe(12)
     expect(mounted.skills.size).toBe(1)
   })
 
@@ -230,7 +231,7 @@ describe('oceanDive plugin registration', () => {
     const brain = await startMiniBrain()
     const mounted = await mount({ socketPath: brain.socketPath, skill: false })
     cleanups.push(mounted.dispose)
-    expect(mounted.tools.size).toBe(11)
+    expect(mounted.tools.size).toBe(12)
     expect(mounted.skills.size).toBe(0)
   })
 })
@@ -556,6 +557,10 @@ describe('oceandive_decide', () => {
     const blocks = render(mounted, 'oceandive_decide', args, value)
     expect(blocks[0]).toMatchObject({ type: 'text' })
     expect(JSON.parse((blocks[0] as { text: string }).text)).toHaveLength(3)
+
+    await expect(run(mounted, 'oceandive_decide', { ...args, decider: 'local' })).rejects.toBeInstanceOf(OceanDiveRemoteError)
+    await expect(run(mounted, 'oceandive_decide', { ...args, decider: '  ' })).rejects.toBeInstanceOf(ToolArgsError)
+    expect(brain.state.decideRequests).toHaveLength(1)
   })
 
   it('rejects malformed questions before calling the brain', async () => {
@@ -608,6 +613,17 @@ describe('task tools: oceandive_run_task, oceandive_task_status, oceandive_tasks
     expect(stopped).toEqual({ stopped: true })
     expect(render(mounted, 'oceandive_stop', {}, stopped)[0]).toMatchObject({ type: 'text', text: expect.stringMatching(/Stopped the current oceanDive task/) })
 
+    // wait_ms polls an active task until it becomes done.
+    const waiting = setTimeout(() => {
+      const activeTask = brain.state.tasks.find((task) => task.task_id === 2)
+      if (activeTask !== undefined) activeTask.state = 'done'
+    }, 120)
+    cleanups.push(() => clearTimeout(waiting))
+    const waited = await run(mounted, 'oceandive_task_status', { task_id: 2, wait_ms: 2000 }) as OceanDiveTask
+    expect(waited.state).toBe('done')
+    await expect(run(mounted, 'oceandive_task_status', { task_id: 2, wait_ms: -1 })).rejects.toBeInstanceOf(ToolArgsError)
+    await expect(run(mounted, 'oceandive_task_status', { task_id: 2, wait_ms: 30_001 })).rejects.toBeInstanceOf(ToolArgsError)
+
     const mode = await run(mounted, 'oceandive_set_mode', { mode: 'guide' })
     expect(mode).toEqual({ mode: 'guide' })
     expect(render(mounted, 'oceandive_set_mode', { mode: 'guide' }, mode)[0]).toMatchObject({ type: 'text', text: 'oceanDive mode is now guide.' })
@@ -616,6 +632,17 @@ describe('task tools: oceandive_run_task, oceandive_task_status, oceandive_tasks
     const denied = await run(mounted, 'oceandive_set_mode', { mode: 'drive' }).catch((e: unknown) => e)
     expect(denied).toBeInstanceOf(OceanDiveRemoteError)
     expect((denied as Error).message).toMatch(/runtime\.allowDrive/)
+  })
+
+  it('reports history as bundled-runtime only and validates its limit', async () => {
+    const brain = await startMiniBrain()
+    const mounted = await mount({ socketPath: brain.socketPath })
+    cleanups.push(mounted.dispose)
+    const error = await run(mounted, 'oceandive_history', {}).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(OceanDiveRemoteError)
+    expect((error as Error).message).toMatch(/bundled runtime/)
+    await expect(run(mounted, 'oceandive_history', { limit: 0 })).rejects.toBeInstanceOf(ToolArgsError)
+    await expect(run(mounted, 'oceandive_history', { limit: 201 })).rejects.toBeInstanceOf(ToolArgsError)
   })
 
   it('validates run_task text and provider/decider overrides', async () => {

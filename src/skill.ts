@@ -126,6 +126,9 @@ client. Never try to work around a mode refusal.
   monitor is available); it stops the current run before the next input. The user's
   own mouse or keyboard input interrupts the current run in drive mode. A real drive
   runtime refuses to start without the input monitor.
+- \`oceandive_history\` reads the bundled runtime's local runs/*.jsonl telemetry
+  (task starts, timings, run results) when the user enabled runtime.logSessions; it
+  is unavailable with an external brain.
 - \`oceandive_act\` and \`oceandive_point\` can stop mid-batch: if a result mentions a
   denial or interruption, observe again before continuing.
 

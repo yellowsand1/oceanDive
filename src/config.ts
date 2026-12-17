@@ -26,6 +26,10 @@ export interface OceanDiveCheckConfig {
   timeoutMs?: number
 }
 
+/** Capture backends selectable for the bundled runtime (Freefall's `make_backend` preferences). */
+export const CAPTURE_BACKENDS = ['auto', 'sck', 'mss'] as const
+export type CaptureBackendChoice = (typeof CAPTURE_BACKENDS)[number]
+
 /** Where the online tools get their Freefall runtime: vendored and started with the plugin, or an external brain. */
 export const RUNTIME_BACKENDS = ['bundled', 'external'] as const
 export type RuntimeBackend = (typeof RUNTIME_BACKENDS)[number]
@@ -60,6 +64,22 @@ export interface OceanDiveRuntimeConfig {
   maxEdge?: number
   /** JPEG quality of captured frames (1..100); defaults to Freefall's 70. Bundled runtime only. */
   jpegQuality?: number
+  /** Capture backend preference (auto, sck, mss); defaults to auto. Bundled runtime only. */
+  captureBackend?: CaptureBackendChoice
+  /** Maximum planner turns per task (0 = Freefall's mode default, up to 100). Bundled runtime only. */
+  maxTurns?: number
+  /** Maximum seconds one planner task or batch may run (1..3600). Bundled runtime only. */
+  maxSeconds?: number
+  /** Maximum output tokens per planner turn (64..8192). Bundled runtime only. */
+  maxTokens?: number
+  /** Frames sent to the planner per turn (1..8). Bundled runtime only. */
+  framesPerTurn?: number
+  /** Risk score at or above which the safety gate asks (0..1). Bundled runtime only. */
+  riskThreshold?: number
+  /** Decider timeout for one safety-gate check in milliseconds (100..60000). Bundled runtime only. */
+  riskTimeoutMs?: number
+  /** Write Freefall session telemetry JSONL (timings/events, includes typed text) under runtime.dir/runs. Bundled runtime only. */
+  logSessions?: boolean
 }
 
 /** User-facing configuration of the oceanDive plugin. */
@@ -104,6 +124,14 @@ export interface ResolvedOceanDiveRuntimeConfig {
   fps?: number
   maxEdge?: number
   jpegQuality?: number
+  captureBackend?: CaptureBackendChoice
+  maxTurns?: number
+  maxSeconds?: number
+  maxTokens?: number
+  framesPerTurn?: number
+  riskThreshold?: number
+  riskTimeoutMs?: number
+  logSessions?: boolean
 }
 
 /** Fully defaulted plugin configuration. */
@@ -170,6 +198,22 @@ export const Config: Schema<OceanDiveConfig> = z.object({
       .description('Longest edge of a captured frame in pixels. Bundled runtime only.'),
     jpegQuality: z.number().step(1).min(1).max(100)
       .description('JPEG quality of captured frames. Bundled runtime only.'),
+    captureBackend: z.union([...CAPTURE_BACKENDS])
+      .description('Capture backend preference: auto, sck (macOS ScreenCaptureKit) or mss. Bundled runtime only.'),
+    maxTurns: z.number().step(1).min(0).max(100)
+      .description('Maximum planner turns per task (0 uses Freefall mode defaults). Bundled runtime only.'),
+    maxSeconds: z.number().min(1).max(3600)
+      .description('Maximum seconds one planner task or batch may run. Bundled runtime only.'),
+    maxTokens: z.number().step(1).min(64).max(8192)
+      .description('Maximum output tokens per planner turn. Bundled runtime only.'),
+    framesPerTurn: z.number().step(1).min(1).max(8)
+      .description('Frames sent to the planner per turn. Bundled runtime only.'),
+    riskThreshold: z.number().min(0).max(1)
+      .description('Risk score at or above which the safety gate asks for confirmation. Bundled runtime only.'),
+    riskTimeoutMs: z.number().step(1).min(100).max(60000)
+      .description('Decider timeout for one safety-gate check in milliseconds. Bundled runtime only.'),
+    logSessions: z.boolean()
+      .description('Write Freefall session telemetry JSONL under runtime.dir/runs (includes typed text). Bundled runtime only.'),
   }).description('Vendored Freefall runtime (online tools).'),
   check: z.object({
     confirmations: z.boolean().default(DEFAULT_CHECK_CONFIG.confirmations)
@@ -268,6 +312,32 @@ export function resolveConfig(config: OceanDiveConfig = {}): ResolvedOceanDiveCo
       throw new RangeError('oceanDive config "runtime.provider" with the dsh: vendor requires "runtime.dshLlmProvider"')
     }
   }
+  const runtimeCaptureBackend = rawRuntime.captureBackend
+  if (runtimeCaptureBackend !== undefined && !(CAPTURE_BACKENDS as readonly string[]).includes(runtimeCaptureBackend)) {
+    throw new RangeError(`oceanDive config "runtime.captureBackend" must be one of ${CAPTURE_BACKENDS.join(', ')}`)
+  }
+  const runtimeMaxTurns = rawRuntime.maxTurns === undefined
+    ? undefined
+    : integerInRange(rawRuntime.maxTurns, 0, 100, 'runtime.maxTurns')
+  const runtimeMaxSeconds = rawRuntime.maxSeconds === undefined
+    ? undefined
+    : finiteInRange(rawRuntime.maxSeconds, 1, 3600, 'runtime.maxSeconds')
+  const runtimeMaxTokens = rawRuntime.maxTokens === undefined
+    ? undefined
+    : integerInRange(rawRuntime.maxTokens, 64, 8192, 'runtime.maxTokens')
+  const runtimeFramesPerTurn = rawRuntime.framesPerTurn === undefined
+    ? undefined
+    : integerInRange(rawRuntime.framesPerTurn, 1, 8, 'runtime.framesPerTurn')
+  const runtimeRiskThreshold = rawRuntime.riskThreshold === undefined
+    ? undefined
+    : finiteInRange(rawRuntime.riskThreshold, 0, 1, 'runtime.riskThreshold')
+  const runtimeRiskTimeoutMs = rawRuntime.riskTimeoutMs === undefined
+    ? undefined
+    : integerInRange(rawRuntime.riskTimeoutMs, 100, 60_000, 'runtime.riskTimeoutMs')
+  const runtimeLogSessions = rawRuntime.logSessions
+  if (runtimeLogSessions !== undefined && typeof runtimeLogSessions !== 'boolean') {
+    throw new RangeError('oceanDive config "runtime.logSessions" must be a boolean')
+  }
   const runtimeDisplay = rawRuntime.display === undefined
     ? undefined
     : integerInRange(rawRuntime.display, 0, 64, 'runtime.display')
@@ -303,6 +373,14 @@ export function resolveConfig(config: OceanDiveConfig = {}): ResolvedOceanDiveCo
       ...(runtimeFps === undefined ? {} : { fps: runtimeFps }),
       ...(runtimeMaxEdge === undefined ? {} : { maxEdge: runtimeMaxEdge }),
       ...(runtimeJpegQuality === undefined ? {} : { jpegQuality: runtimeJpegQuality }),
+      ...(runtimeCaptureBackend === undefined ? {} : { captureBackend: runtimeCaptureBackend }),
+      ...(runtimeMaxTurns === undefined ? {} : { maxTurns: runtimeMaxTurns }),
+      ...(runtimeMaxSeconds === undefined ? {} : { maxSeconds: runtimeMaxSeconds }),
+      ...(runtimeMaxTokens === undefined ? {} : { maxTokens: runtimeMaxTokens }),
+      ...(runtimeFramesPerTurn === undefined ? {} : { framesPerTurn: runtimeFramesPerTurn }),
+      ...(runtimeRiskThreshold === undefined ? {} : { riskThreshold: runtimeRiskThreshold }),
+      ...(runtimeRiskTimeoutMs === undefined ? {} : { riskTimeoutMs: runtimeRiskTimeoutMs }),
+      ...(runtimeLogSessions === undefined ? {} : { logSessions: runtimeLogSessions }),
     },
     check: {
       confirmations,

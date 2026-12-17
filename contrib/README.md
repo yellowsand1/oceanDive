@@ -13,7 +13,7 @@ Before opening a PR that adds it as `data/plugins/yellowsand1__oceanDive.yml`:
    `npm ci && cp <this file> data/plugins/yellowsand1__oceanDive.yml && node scripts/generate-readme.mjs`
    (the generator runs the same entry validation as CI; do not commit generated README changes).
 
-The description states only what the code does: eleven `oceandive_*` tools, one runtime Skill, a bundled Freefall Python
+The description states only what the code does: twelve `oceandive_*` tools, one runtime Skill, a bundled Freefall Python
 runtime (with an external Freefall brain as an option), offline safety-verdict preview (`oceandive_check`) and
 instant-command matching (`oceandive_instant`), typed decisions (`oceandive_decide`) and task management
 (`oceandive_run_task`, `oceandive_task_status`, `oceandive_tasks`, `oceandive_stop`, `oceandive_set_mode`).

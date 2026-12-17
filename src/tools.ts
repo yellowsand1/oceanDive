@@ -5,6 +5,7 @@ import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import { defineTool, ToolArgsError, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { ToolApprovalContext } from './confirm.ts'
 import type { ResolvedOceanDiveConfig } from './config.ts'
+import type { HistoryResult } from './history.ts'
 import type { OceanDiveTask, DecisionAnswer, DecisionQuestion, OceanDiveMode, QuestionKind } from './protocol.ts'
 import type { InstantParams, InstantResult, CheckParams, CheckResult } from './operations.ts'
 import type { ElementInfo } from './core/commands.ts'
@@ -31,10 +32,11 @@ export interface OceanDiveToolsHost {
   act(lines: string[], signal?: AbortSignal, approval?: ToolApprovalContext): Promise<string[]>
   instant(params: InstantParams): Promise<InstantResult>
   check(params: CheckParams): Promise<CheckResult>
-  decide(questions: DecisionQuestion[], signal?: AbortSignal): Promise<DecisionAnswer[]>
+  decide(questions: DecisionQuestion[], signal?: AbortSignal, decider?: string): Promise<DecisionAnswer[]>
   runTask(args: { text: string; mode?: OceanDiveMode | null; provider?: string | null; decider?: string | null }, signal?: AbortSignal, approval?: ToolApprovalContext): Promise<OceanDiveTask>
-  taskStatus(id: number, signal?: AbortSignal): Promise<OceanDiveTask>
+  taskStatus(id: number, signal?: AbortSignal, waitMs?: number): Promise<OceanDiveTask>
   tasks(signal?: AbortSignal): Promise<OceanDiveTask[]>
+  history(limit?: number): Promise<HistoryResult>
   point(instruction: string, signal?: AbortSignal, approval?: ToolApprovalContext): Promise<string[]>
   stop(signal?: AbortSignal): Promise<{ stopped: true }>
   setMode(mode: OceanDiveMode, signal?: AbortSignal): Promise<{ mode: string }>
@@ -245,7 +247,7 @@ function formatAct(lines: string[]): string {
 }
 
 /**
- * Build the eleven oceanDive tool definitions bound to one host.
+ * Build the twelve oceanDive tool definitions bound to one host.
  * @param host - the oceanDive service (or a test double).
  * @returns tool definitions ready for `ctx.tools.register`.
  */
@@ -476,14 +478,20 @@ export function createOceanDiveTools(host: OceanDiveToolsHost): ToolDefinition[]
     description:
       'Ask the Freefall brain\'s configured decision backend typed questions about the current screen without acting. '
       + 'Each question has a name, kind and instructions: kind "predicate" answers a probability (0..1); kind "choice" picks one of '
-      + 'the given options; kind "score" answers a risk score from 0 to levels-1 (levels 2..10, default 5). '
-      + 'Use this for quick bounded judgments about the screen instead of starting a full task.',
+      + 'the given questions; kind "score" answers a risk score from 0 to levels-1 (levels 2..10, default 5). '
+      + 'Use this for quick bounded judgments about the screen instead of starting a full task. '
+      + '`decider` optionally overrides the brain\'s decision backend for this call (bundled runtime only), '
+      + 'for example "local" or "structured:dsh:<model>" when the dsh LLM bridge is configured.',
     parameters: {
       questions: {
         type: 'array',
         items: QUESTION_SCHEMA,
         required: true,
         description: 'Questions to ask, e.g. [{"name":"risk","kind":"score","instructions":"Does this click send a message?","levels":5}].',
+      },
+      decider: {
+        type: 'string',
+        description: 'Optional decision-backend override for this call, e.g. "local" or "structured:dsh:<model>" (bundled runtime only).',
       },
     },
     output: {
@@ -516,7 +524,10 @@ export function createOceanDiveTools(host: OceanDiveToolsHost): ToolDefinition[]
         })
       })
       if (violations.length > 0) throw new ToolArgsError(violations)
-      return host.decide(questions, exec.signal)
+      if (args.decider !== undefined && args.decider.trim() === '') {
+        throw new ToolArgsError(['decider must not be empty when provided'])
+      }
+      return host.decide(questions, exec.signal, args.decider?.trim())
     },
     presentCall: (args) => ({
       card: 'generic',
@@ -563,12 +574,22 @@ export function createOceanDiveTools(host: OceanDiveToolsHost): ToolDefinition[]
 
   const taskStatus = defineTool({
     name: 'oceandive_task_status',
-    description: 'Look up one Freefall task by numeric id: title, state (active, queued, done or stopped), notes and origin (user or model).',
+    description: 'Look up one Freefall task by numeric id: title, state (active, queued, done or stopped), notes and origin (user or model). '
+      + 'With `wait_ms`, poll until the task is done (or the wait ends) and return the latest state instead of requiring repeated calls.',
     parameters: {
       task_id: { type: 'integer', required: true, description: 'The numeric task id returned by oceandive_run_task or oceandive_tasks.' },
+      wait_ms: {
+        type: 'integer',
+        description: 'Optional milliseconds to wait for the task to finish (0-30000); omitted or 0 returns the current state immediately.',
+      },
     },
     output: { schema: TASK_SCHEMA, render: (_args, value) => jsonRender(_args, value) },
-    execute: (args, exec) => host.taskStatus(args.task_id, exec.signal),
+    execute: (args, exec) => {
+      if (args.wait_ms !== undefined && (!Number.isInteger(args.wait_ms) || args.wait_ms < 0 || args.wait_ms > 30_000)) {
+        throw new ToolArgsError(['wait_ms must be an integer from 0 to 30000'])
+      }
+      return host.taskStatus(args.task_id, exec.signal, args.wait_ms ?? 0)
+    },
     presentCall: (args) => ({ card: 'generic', title: `oceanDive task #${args.task_id}`, kind: 'read' }),
   })
 
@@ -579,6 +600,48 @@ export function createOceanDiveTools(host: OceanDiveToolsHost): ToolDefinition[]
     output: { schema: { type: 'array', items: TASK_SCHEMA }, render: (_args, value) => jsonRender(_args, value) },
     execute: (_args, exec) => host.tasks(exec.signal),
     presentCall: () => ({ card: 'generic', title: 'List oceanDive tasks', kind: 'read' }),
+  })
+
+  const history = defineTool({
+    name: 'oceandive_history',
+    description:
+      'Read recent Freefall session telemetry from the bundled runtime\'s local runs/*.jsonl log (task starts, timings, run results; '
+      + 'typed text can appear in turn records). Requires runtime.logSessions: true; bundled runtime only.',
+    parameters: {
+      limit: {
+        type: 'integer',
+        description: 'Maximum recent events to return (1-200, default 50).',
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          enabled: { type: 'boolean', required: true },
+          files: { type: 'integer', required: true },
+          events: { type: 'array', required: true, items: { type: 'object', additionalProperties: true } },
+        },
+      },
+      render: (_args, value) => {
+        if (!value.enabled) {
+          return [{
+            type: 'text',
+            text: 'No Freefall session history found. Set runtime.logSessions: true in the oceanDive config to record runs under runtime.dir/runs.',
+          }]
+        }
+        return jsonRender(_args, value)
+      },
+    },
+    execute: (args, exec) => {
+      const limit = args.limit ?? 50
+      if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+        throw new ToolArgsError(['limit must be an integer from 1 to 200'])
+      }
+      void exec
+      return host.history(limit)
+    },
+    presentCall: (args) => ({ card: 'generic', title: `Read oceanDive history (${args.limit ?? 50})`, kind: 'read' }),
   })
 
   const point = defineTool({
@@ -638,7 +701,7 @@ export function createOceanDiveTools(host: OceanDiveToolsHost): ToolDefinition[]
     presentCall: (args) => ({ card: 'generic', title: `Set oceanDive mode to ${args.mode}`, kind: 'execute' }),
   })
 
-  return [observe, act, instant, check, decide, runTask, taskStatus, tasks, point, stop, setMode]
+  return [observe, act, instant, check, decide, runTask, taskStatus, tasks, history, point, stop, setMode]
 }
 
 /** Tool names registered by this plugin, in registration order. */
@@ -651,6 +714,7 @@ export const OCEANDIVE_TOOL_NAMES = [
   'oceandive_run_task',
   'oceandive_task_status',
   'oceandive_tasks',
+  'oceandive_history',
   'oceandive_point',
   'oceandive_stop',
   'oceandive_set_mode',

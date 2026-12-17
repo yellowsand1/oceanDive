@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextvars
 import hmac
 import json
 import math
@@ -77,6 +78,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--fps", type=float, help="capture frame rate")
     p.add_argument("--max-edge", type=int, help="longest edge of a captured frame in pixels")
     p.add_argument("--jpeg-quality", type=int, help="JPEG quality of captured frames (1-100)")
+    p.add_argument("--capture-backend", choices=("auto", "sck", "mss"), help="capture backend preference")
+    p.add_argument("--max-turns", type=int, help="maximum planner turns per task (0 = mode default)")
+    p.add_argument("--max-seconds", type=float, help="maximum seconds one planner task or batch may run")
+    p.add_argument("--max-tokens", type=int, help="maximum output tokens per planner turn")
+    p.add_argument("--frames-per-turn", type=int, help="frames sent to the planner per turn")
+    p.add_argument("--risk-threshold", type=float, help="risk score at or above which the safety gate asks")
+    p.add_argument("--risk-timeout-ms", type=int, help="safety-gate decider timeout in milliseconds")
+    p.add_argument("--log-sessions", choices=("on", "off"), help="write Freefall session telemetry JSONL under runs/")
     return p.parse_args(argv)
 
 
@@ -194,6 +203,13 @@ def main(argv: list[str] | None = None) -> int:
         "fps": args.fps,
         "max_edge": args.max_edge,
         "jpeg_quality": args.jpeg_quality,
+        "max_turns": args.max_turns,
+        "max_seconds": args.max_seconds,
+        "max_tokens": args.max_tokens,
+        "frames_per_turn": args.frames_per_turn,
+        "risk_threshold": args.risk_threshold,
+        "risk_timeout_s": None if args.risk_timeout_ms is None else args.risk_timeout_ms / 1000.0,
+        "log_sessions": None if args.log_sessions is None else args.log_sessions == "on",
     }
     try:
         cfg = load_config(None, overrides)
@@ -243,6 +259,17 @@ def main(argv: list[str] | None = None) -> int:
 
     from freefall.act.interrupt import UserInputMonitor
 
+    # Optional capture backend preference: Session calls make_backend("auto", ...).
+    if args.capture_backend and not fake_frame_path:
+        import freefall.capture.backends as capture_backends
+
+        original_make_backend = capture_backends.make_backend
+
+        def make_preferred_backend(prefer="auto", exclude_bundle_ids=None):
+            return original_make_backend(args.capture_backend, exclude_bundle_ids)
+
+        capture_backends.make_backend = make_preferred_backend
+
     killswitch = SessionKillSwitch()
     monitor_state: dict = {"monitor": None, "brain": None, "loop": None}
 
@@ -281,6 +308,17 @@ def main(argv: list[str] | None = None) -> int:
 
     dispatch.SessionBrain.__init__ = brain_init
 
+    # Per-call decider override for `decide` (the control protocol keeps
+    # `questions` compatible; only our local runtime understands `decider`).
+    decide_override = contextvars.ContextVar("oceandive_decide_override", default=None)
+    original_get_decider = session_mod.get_decider
+
+    def scoped_get_decider(spec, config=None):
+        override = decide_override.get()
+        return original_get_decider(override or spec, config)
+
+    session_mod.get_decider = scoped_get_decider
+
     # A killed run is over; Freefall's CLI exits, but this runtime stays up so
     # the next act/decide/run_task starts with a fresh kill switch.
     original_call = session_mod.Session.call
@@ -288,7 +326,17 @@ def main(argv: list[str] | None = None) -> int:
     async def call_with_reset(self, op, **kwargs):
         if op in ("act", "decide", "run_task") and not self.turn_busy() and killswitch.stopped:
             killswitch.reset()
-        return await original_call(self, op, **kwargs)
+        override = None
+        if op == "decide":
+            candidate = kwargs.pop("decider", None)
+            if isinstance(candidate, str) and candidate.strip():
+                override = candidate.strip()
+        token = decide_override.set(override) if override is not None else None
+        try:
+            return await original_call(self, op, **kwargs)
+        finally:
+            if token is not None:
+                decide_override.reset(token)
 
     session_mod.Session.call = call_with_reset
 

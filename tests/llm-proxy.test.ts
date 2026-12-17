@@ -223,4 +223,43 @@ describe('LlmProxy', () => {
     expect(events[0]?.choices?.[0]?.delta?.content).toBe('partial')
     expect(events.at(-1)?.error?.message).toContain('stream dropped')
   })
+  it('rejects image requests when the resolved dsh model declares no image input', async () => {
+    const calls: StreamCall[] = []
+    const reference = { attachmentId: 'att-1', mediaType: 'image/jpeg', bytes: 4, width: 1, height: 1 }
+    const attachments = { saveImage: async () => reference }
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9])
+    const imageRequest = {
+      model: 'text-only',
+      messages: [{
+        role: 'user',
+        content: [
+          { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${jpeg.toString('base64')}` } },
+          { type: 'text', text: 'look' },
+        ],
+      }],
+    }
+    const baseStream = (): AsyncIterable<unknown> => (async function* () {
+      for (const chunk of [{ type: 'text-delta', index: 0, text: 'ok' }, { type: 'finish', reason: { kind: 'stop' } }]) {
+        yield chunk
+      }
+    })()
+    const textOnly = await startProxy({
+      resolveModelInfo: async () => ({ inputModalities: ['text'] }),
+      stream(options: StreamCall) { calls.push(options); return baseStream() },
+    }, attachments)
+    const rejected = await post(textOnly, imageRequest)
+    expect(rejected.status).toBe(400)
+    expect((await rejected.json() as { error: { message: string } }).error.message).toMatch(/declares no image input/)
+    expect(calls).toHaveLength(0)
+
+    const vision = await startProxy({
+      resolveModelInfo: async () => ({ inputModalities: ['text', 'image'] }),
+      stream(options: StreamCall) { calls.push(options); return baseStream() },
+    }, attachments)
+    const accepted = await post(vision, imageRequest)
+    expect(accepted.status).toBe(200)
+    await accepted.text()
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.messages[0]!.content[0]).toMatchObject({ type: 'image', attachment: reference })
+  })
 })

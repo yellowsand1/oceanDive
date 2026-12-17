@@ -1,9 +1,12 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { isSkillName } from '@deepseek-ai/dsh-skill'
 import {
   CHECK_PLATFORMS, Config, DEFAULT_CHECK_CONFIG, OCEANDIVE_SKILL, OCEANDIVE_SKILL_CONTENT, OCEANDIVE_SKILL_NAME,
   OCEANDIVE_TOOL_NAMES, OceanDiveProtocolError, controlEndpointFile, controlSocketPath, defaultRuntimeDir, jpegSize,
-  parseActResult, parseAnswer, parseAnswers, parseObservation, parseTask, parseTasks, resolveConfig,
+  parseActResult, parseAnswer, parseAnswers, parseObservation, parseTask, parseTasks, readRunHistory, resolveConfig,
 } from '../src/index.ts'
 import { fakeJpeg } from './helpers.ts'
 
@@ -100,12 +103,16 @@ describe('config', () => {
         backend: 'external', python: '/opt/python3.11', dir: '/tmp/ocean-runtime', bootstrap: false,
         allowDrive: true, confirmations: false, provider: 'openrouter:google/gemini-3.1-flash-lite', decider: 'local',
         display: 1, excludeBundleIds: ['com.example.Bank'], fps: 2.5, maxEdge: 1600, jpegQuality: 80,
+        captureBackend: 'mss', maxTurns: 4, maxSeconds: 90, maxTokens: 512, framesPerTurn: 2,
+        riskThreshold: 0.75, riskTimeoutMs: 1200, logSessions: true,
       },
     })
     expect(resolved.runtime).toEqual({
       backend: 'external', python: '/opt/python3.11', dir: '/tmp/ocean-runtime', bootstrap: false,
       allowDrive: true, confirmations: false, provider: 'openrouter:google/gemini-3.1-flash-lite', decider: 'local',
       display: 1, excludeBundleIds: ['com.example.Bank'], fps: 2.5, maxEdge: 1600, jpegQuality: 80,
+      captureBackend: 'mss', maxTurns: 4, maxSeconds: 90, maxTokens: 512, framesPerTurn: 2,
+      riskThreshold: 0.75, riskTimeoutMs: 1200, logSessions: true,
     })
     expect(resolveConfig({
       runtime: { provider: 'dsh:deepseek-flash', dshLlmProvider: 'deepseek' },
@@ -161,6 +168,19 @@ describe('config', () => {
       [{ runtime: { jpegQuality: 0 } }, /runtime\.jpegQuality/],
       [{ runtime: { jpegQuality: 101 } }, /runtime\.jpegQuality/],
       [{ runtime: { jpegQuality: 80.5 } }, /runtime\.jpegQuality/],
+      [{ runtime: { captureBackend: 'quartz' } }, /runtime\.captureBackend/],
+      [{ runtime: { maxTurns: -1 } }, /runtime\.maxTurns/],
+      [{ runtime: { maxTurns: 101 } }, /runtime\.maxTurns/],
+      [{ runtime: { maxSeconds: 0 } }, /runtime\.maxSeconds/],
+      [{ runtime: { maxSeconds: NaN } }, /runtime\.maxSeconds/],
+      [{ runtime: { maxTokens: 32 } }, /runtime\.maxTokens/],
+      [{ runtime: { maxTokens: 9000 } }, /runtime\.maxTokens/],
+      [{ runtime: { framesPerTurn: 0 } }, /runtime\.framesPerTurn/],
+      [{ runtime: { framesPerTurn: 9 } }, /runtime\.framesPerTurn/],
+      [{ runtime: { riskThreshold: 1.2 } }, /runtime\.riskThreshold/],
+      [{ runtime: { riskTimeoutMs: 50 } }, /runtime\.riskTimeoutMs/],
+      [{ runtime: { riskTimeoutMs: 60001 } }, /runtime\.riskTimeoutMs/],
+      [{ runtime: { logSessions: 'yes' } }, /runtime\.logSessions/],
     ]
     for (const [config, pattern] of cases) {
       expect(() => resolveConfig(config as never), JSON.stringify(config)).toThrow(RangeError)
@@ -237,7 +257,38 @@ describe('runtime Skill', () => {
     expect(OCEANDIVE_SKILL.description.endsWith('.')).toBe(true)
     expect(OCEANDIVE_SKILL_CONTENT.length).toBeGreaterThan(2000)
     for (const name of OCEANDIVE_TOOL_NAMES) expect(OCEANDIVE_SKILL_CONTENT).toContain(name)
-    expect(OCEANDIVE_TOOL_NAMES).toHaveLength(11)
+    expect(OCEANDIVE_TOOL_NAMES).toHaveLength(12)
     for (const name of OCEANDIVE_TOOL_NAMES) expect(name.startsWith('oceandive_')).toBe(true)
+  })
+})
+
+describe('history reader', () => {
+  it('reads recent valid events from runs/*.jsonl, skipping malformed lines and capping the limit', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'od-history-test-'))
+    try {
+      expect(readRunHistory(join(dir, 'missing'))).toEqual({ enabled: false, files: 0, events: [] })
+      mkdirSync(join(dir, 'runs'))
+      writeFileSync(join(dir, 'runs', 'a.jsonl'), [
+        JSON.stringify({ t: 1, type: 'session', provider: 'p' }),
+        'not json',
+        JSON.stringify({ t: 2, type: 'task_start', task_id: 1 }),
+        JSON.stringify({ noType: true }),
+        '',
+      ].join('\n'))
+      writeFileSync(join(dir, 'runs', 'b.jsonl'), `${JSON.stringify({ t: 3, type: 'run_done', status: 'done' })}\n{"t":4,"ty`)
+      const result = readRunHistory(join(dir, 'runs'), 2)
+      expect(result).toEqual({
+        enabled: true,
+        files: 2,
+        events: [
+          { t: 2, type: 'task_start', task_id: 1 },
+          { t: 3, type: 'run_done', status: 'done' },
+        ],
+      })
+      expect(readRunHistory(join(dir, 'runs'), 1).events).toEqual([{ t: 3, type: 'run_done', status: 'done' }])
+      expect(readRunHistory(join(dir, 'runs'), 200).events).toHaveLength(3)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

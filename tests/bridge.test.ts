@@ -94,6 +94,12 @@ describe('OceanDiveClient over a unix control socket', () => {
         { name: 'done', kind: 'predicate', instructions: 'done?' },
       ],
     })
+    await client.decide([{ name: 'done', kind: 'predicate', instructions: 'done?' }], { decider: 'structured:dsh:model' })
+    expect(brain.requests.at(-1)).toEqual({
+      op: 'decide',
+      questions: [{ name: 'done', kind: 'predicate', instructions: 'done?' }],
+      decider: 'structured:dsh:model',
+    })
 
     expect(await client.runTask({ text: 'Find Jev' })).toEqual({ task_id: 9, title: 'Find Jev', state: 'active', notes: [], origin: 'model' })
     expect(brain.requests.at(-1)).toEqual({ op: 'run_task', text: 'Find Jev', mode: null, provider: null, decider: null })

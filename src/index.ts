@@ -30,7 +30,7 @@ export type {
 } from './protocol.ts'
 
 export { OceanDiveClient } from './bridge.ts'
-export type { CallOptions, OceanDiveClientOptions, RunTaskArgs } from './bridge.ts'
+export type { CallOptions, DecideOptions, OceanDiveClientOptions, RunTaskArgs } from './bridge.ts'
 
 export { BundledRuntime, bundledEndpointPath } from './runtime.ts'
 export type { BundledRuntimeOptions } from './runtime.ts'
@@ -40,6 +40,9 @@ export type { ConfirmationBridgeOptions, ConfirmationRequest, ToolApprovalContex
 
 export { LlmProxy } from './llm-proxy.ts'
 export type { LlmProxyOptions } from './llm-proxy.ts'
+
+export { readRunHistory } from './history.ts'
+export type { HistoryResult } from './history.ts'
 
 export { jpegSize } from './jpeg.ts'
 export type { JpegSize } from './jpeg.ts'

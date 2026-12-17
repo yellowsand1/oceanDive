@@ -9,7 +9,9 @@ import { Config as ConfigSchema, resolveConfig, type OceanDiveConfig, type Resol
 import {
   ConfirmationBridge, bundledConfirmEndpointPath, type ConfirmationRequest, type ToolApprovalContext,
 } from './confirm.ts'
-import { OceanDiveProtocolError, OceanDiveRuntimeError } from './errors.ts'
+import { OceanDiveProtocolError, OceanDiveRemoteError, OceanDiveRuntimeError } from './errors.ts'
+import { readRunHistory, type HistoryResult } from './history.ts'
+import { join } from 'node:path'
 import { jpegSize } from './jpeg.ts'
 import { LlmProxy } from './llm-proxy.ts'
 import { runCheck, runInstant, type CheckParams, type CheckResult, type InstantParams, type InstantResult } from './operations.ts'
@@ -35,9 +37,29 @@ function callOptions(signal?: AbortSignal): CallOptions {
   return signal === undefined ? {} : { signal }
 }
 
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      const reason = signal.reason ?? Object.assign(new Error('The operation was aborted'), { name: 'AbortError' })
+      reject(reason)
+      return
+    }
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      const reason = signal?.reason ?? Object.assign(new Error('The operation was aborted'), { name: 'AbortError' })
+      reject(reason)
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 /**
  * Freefall as a dsh capability: one service (\`ctx.oceandive\`) that owns the
- * brain control client, the eleven \`oceandive_*\` model tools and the \`oceandive\`
+ * brain control client, the twelve \`oceandive_*\` model tools and the \`oceandive\`
  * runtime Skill. By default the online tools use the vendored Freefall Python
  * runtime that this service starts itself; `runtime.backend: 'external'` (or a
  * `socketPath`) talks to an external Freefall brain instead.
@@ -52,6 +74,7 @@ export class OceanDiveService extends Service implements OceanDiveToolsHost {
   private readonly confirmBridge?: ConfirmationBridge
   private readonly llmProxy?: LlmProxy
   private readonly approvalContexts = new Set<ToolApprovalContext>()
+  private backgroundApproval?: { context: ToolApprovalContext; taskId?: number }
 
   constructor(ctx: Context, config: OceanDiveConfig = {}) {
     super(ctx, 'oceandive')
@@ -83,6 +106,14 @@ export class OceanDiveService extends Service implements OceanDiveToolsHost {
         ...(runtimeConfig.fps === undefined ? {} : { fps: runtimeConfig.fps }),
         ...(runtimeConfig.maxEdge === undefined ? {} : { maxEdge: runtimeConfig.maxEdge }),
         ...(runtimeConfig.jpegQuality === undefined ? {} : { jpegQuality: runtimeConfig.jpegQuality }),
+        ...(runtimeConfig.captureBackend === undefined ? {} : { captureBackend: runtimeConfig.captureBackend }),
+        ...(runtimeConfig.maxTurns === undefined ? {} : { maxTurns: runtimeConfig.maxTurns }),
+        ...(runtimeConfig.maxSeconds === undefined ? {} : { maxSeconds: runtimeConfig.maxSeconds }),
+        ...(runtimeConfig.maxTokens === undefined ? {} : { maxTokens: runtimeConfig.maxTokens }),
+        ...(runtimeConfig.framesPerTurn === undefined ? {} : { framesPerTurn: runtimeConfig.framesPerTurn }),
+        ...(runtimeConfig.riskThreshold === undefined ? {} : { riskThreshold: runtimeConfig.riskThreshold }),
+        ...(runtimeConfig.riskTimeoutMs === undefined ? {} : { riskTimeoutMs: runtimeConfig.riskTimeoutMs }),
+        ...(runtimeConfig.logSessions === undefined ? {} : { logSessions: runtimeConfig.logSessions }),
         env: { OCEANDIVE_RUNTIME_CONFIRM_ENDPOINT: confirmEndpoint },
       })
       this.client = new OceanDiveClient({ socketPath: this.runtime.endpointPath, timeoutMs: this.config.timeoutMs })
@@ -137,10 +168,13 @@ export class OceanDiveService extends Service implements OceanDiveToolsHost {
       | undefined
     if (approval === undefined || typeof approval.request !== 'function') return false
     // A confirmation carries no tool-call id, so only an unambiguous single
-    // active call may be approved; overlapping calls fail closed.
-    if (this.approvalContexts.size !== 1) return false
-    const exec = this.approvalContexts.values().next().value as ToolApprovalContext
-    if (exec.agent === undefined) return false
+    // active call (or the latest background planning task, when no call is
+    // active) may be approved; overlapping calls fail closed.
+    if (this.approvalContexts.size > 1) return false
+    const exec = this.approvalContexts.size === 1
+      ? this.approvalContexts.values().next().value as ToolApprovalContext
+      : this.backgroundApproval?.context
+    if (exec === undefined || exec.agent === undefined) return false
     const reason = `Freefall asks confirmation: ${request.line}${request.reason ? ` (${request.reason})` : ''}`
     try {
       const outcome = await approval.request({
@@ -165,6 +199,17 @@ export class OceanDiveService extends Service implements OceanDiveToolsHost {
     } finally {
       this.approvalContexts.delete(exec)
     }
+  }
+
+  private clearBackgroundApproval(): void {
+    this.backgroundApproval = undefined
+  }
+
+  private clearBackgroundApprovalIfDone(tasks: readonly OceanDiveTask[]): void {
+    const pending = this.backgroundApproval
+    if (pending?.taskId === undefined) return
+    const task = tasks.find((candidate) => candidate.task_id === pending.taskId)
+    if (task === undefined || task.state === 'done') this.clearBackgroundApproval()
   }
 
   /** Make sure the bundled runtime is ready, then return the control client. */
@@ -214,6 +259,7 @@ export class OceanDiveService extends Service implements OceanDiveToolsHost {
         }
       }
     }
+    this.clearBackgroundApprovalIfDone(raw.tasks)
     return {
       seq: raw.seq,
       label: raw.label,
@@ -242,8 +288,18 @@ export class OceanDiveService extends Service implements OceanDiveToolsHost {
   }
 
   /** Ask the brain's decision backend typed questions about the current frame. */
-  async decide(questions: DecisionQuestion[], signal?: AbortSignal): Promise<DecisionAnswer[]> {
-    return (await this.onlineClient()).decide(questions, callOptions(signal))
+  async decide(questions: DecisionQuestion[], signal?: AbortSignal, decider?: string): Promise<DecisionAnswer[]> {
+    const client = await this.onlineClient()
+    if (decider !== undefined && this.runtime === undefined) {
+      throw new OceanDiveRemoteError(
+        'decider override requires the bundled runtime',
+        'decider overrides are available with runtime.backend: bundled; the external brain uses its own configured decider',
+      )
+    }
+    return client.decide(questions, {
+      ...callOptions(signal),
+      ...(decider === undefined ? {} : { decider }),
+    })
   }
 
   /** Start a task in the given (or the app's current) mode. */
@@ -252,17 +308,63 @@ export class OceanDiveService extends Service implements OceanDiveToolsHost {
     signal?: AbortSignal,
     approval?: ToolApprovalContext,
   ): Promise<OceanDiveTask> {
-    return this.withApprovalContext(approval, async () => (await this.onlineClient()).runTask(args, callOptions(signal)))
+    const previousBackground = this.backgroundApproval
+    if (approval === undefined) {
+      this.backgroundApproval = undefined
+    } else {
+      // Keep the captured agent for confirmations the background planner asks
+      // after this tool call returns, but never keep the per-call signal: the
+      // new approval request must not inherit a finished tool execution.
+      const { signal: _signal, ...context } = approval
+      this.backgroundApproval = { context }
+    }
+    try {
+      const task = await this.withApprovalContext(
+        approval,
+        async () => (await this.onlineClient()).runTask(args, callOptions(signal)),
+      )
+      if (approval !== undefined) this.backgroundApproval = { context: { ...approval, signal: undefined }, taskId: task.task_id }
+      return task
+    } catch (error) {
+      this.backgroundApproval = previousBackground
+      throw error
+    }
   }
 
-  /** Look up one task by numeric id. */
-  async taskStatus(id: number, signal?: AbortSignal): Promise<OceanDiveTask> {
-    return (await this.onlineClient()).taskStatus(id, callOptions(signal))
+  /** Look up one task by numeric id, optionally waiting for it to finish. */
+  async taskStatus(id: number, signal?: AbortSignal, waitMs = 0): Promise<OceanDiveTask> {
+    const client = await this.onlineClient()
+    const task = await client.taskStatus(id, callOptions(signal))
+    if (task.state === 'done' || waitMs <= 0) {
+      if (task.state === 'done' && this.backgroundApproval?.taskId === id) this.clearBackgroundApproval()
+      return task
+    }
+    const deadline = Date.now() + Math.min(waitMs, 30_000)
+    let latest = task
+    while (latest.state !== 'done' && Date.now() < deadline) {
+      await delay(Math.min(250, Math.max(1, deadline - Date.now())), signal)
+      latest = await client.taskStatus(id, callOptions(signal))
+    }
+    if (latest.state === 'done' && this.backgroundApproval?.taskId === id) this.clearBackgroundApproval()
+    return latest
   }
 
   /** List the brain's tasks. */
   async tasks(signal?: AbortSignal): Promise<OceanDiveTask[]> {
-    return (await this.onlineClient()).tasks(callOptions(signal))
+    const tasks = await (await this.onlineClient()).tasks(callOptions(signal))
+    this.clearBackgroundApprovalIfDone(tasks)
+    return tasks
+  }
+
+  /** Read recent Freefall session telemetry from the bundled runtime's local runs/ log. */
+  async history(limit = 50): Promise<HistoryResult> {
+    if (this.runtime === undefined) {
+      throw new OceanDiveRemoteError(
+        'history requires the bundled runtime',
+        'session history is read from the bundled runtime directory; external brains keep their own Freefall runs/ logs',
+      )
+    }
+    return readRunHistory(join(this.runtime.dir, 'runs'), limit)
   }
 
   /** Hand one short mouse step to Freefall's pointer lane as a \`point "..."\` command line. */
@@ -273,6 +375,7 @@ export class OceanDiveService extends Service implements OceanDiveToolsHost {
 
   /** Stop the current task and cancel pending commands. */
   async stop(signal?: AbortSignal): Promise<{ stopped: true }> {
+    this.clearBackgroundApproval()
     return (await this.onlineClient()).stop(callOptions(signal))
   }
 

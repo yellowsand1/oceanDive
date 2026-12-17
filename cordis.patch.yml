@@ -1,4 +1,4 @@
-# oceanDive bundle patch: one row mounts the oceanDive service, its eleven
+# oceanDive bundle patch: one row mounts the oceanDive service, its twelve
 # model-facing tools and the runtime Skill. All configuration has defaults;
 # override port, runtime, timeoutMs, skill or the offline check defaults in
 # your profile's cordis.patch.yml with the same id.

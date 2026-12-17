@@ -56,6 +56,8 @@ const respond = (req) => {
   else if (req.op === 'set_mode') reply = { value: { mode: req.mode } }
   else if (req.op === 'tasks') reply = { value: [task] }
   else if (req.op === 'stop') reply = { value: { stopped: true } }
+  else if (req.op === 'run_task') reply = { value: { task_id: 2, title: req.text, state: 'active', notes: [], origin: 'model' } }
+  else if (req.op === 'task_status') reply = { value: { ...task, task_id: req.id } }
   else reply = { error: 'unknown operation' }
   log('op ' + req.op)
   return reply
@@ -260,6 +262,14 @@ describe('BundledRuntime', () => {
       fps: 2.5,
       maxEdge: 1600,
       jpegQuality: 80,
+      captureBackend: 'mss',
+      maxTurns: 4,
+      maxSeconds: 90,
+      maxTokens: 512,
+      framesPerTurn: 2,
+      riskThreshold: 0.75,
+      riskTimeoutMs: 1200,
+      logSessions: true,
       env: runtimeEnv(work),
     })
     await runtime.ensureStarted()
@@ -273,6 +283,14 @@ describe('BundledRuntime', () => {
     expect(startup).toContain('--fps 2.5')
     expect(startup).toContain('--max-edge 1600')
     expect(startup).toContain('--jpeg-quality 80')
+    expect(startup).toContain('--capture-backend mss')
+    expect(startup).toContain('--max-turns 4')
+    expect(startup).toContain('--max-seconds 90')
+    expect(startup).toContain('--max-tokens 512')
+    expect(startup).toContain('--frames-per-turn 2')
+    expect(startup).toContain('--risk-threshold 0.75')
+    expect(startup).toContain('--risk-timeout-ms 1200')
+    expect(startup).toContain('--log-sessions on')
     await runtime.stop()
   })
 })
@@ -432,7 +450,7 @@ describe('OceanDiveService with the bundled runtime', () => {
     const fiber = await ctx.plugin(OceanDiveService, config)
     cleanups.push(async () => { await fiber.dispose(); await new Promise((r) => setTimeout(r, 100)) })
     const service = ctx.get('oceandive') as OceanDiveService
-    expect(tools.size).toBe(11)
+    expect(tools.size).toBe(12)
     expect(service.config.runtime.backend).toBe('bundled')
 
     const frame = await service.observe()
@@ -514,6 +532,21 @@ describe('OceanDiveService with the bundled runtime', () => {
     outcome = 'allowed-once'
     expect(await service.act(['type "send Bob the report"']))
       .toEqual(['type "send Bob the report" (denied)'])
+
+    // A background planning task keeps its captured agent context after
+    // run_task returns, so a later confirmation can still ask dsh; stop clears it.
+    const started = await service.runTask({ text: 'plan in the background' }, signal, approval)
+    expect(started.task_id).toBe(2)
+    const beforeBackground = approvalRequests.length
+    expect(await service.act(['type "send Bob the report"']))
+      .toEqual(['type "send Bob the report" (approved)'])
+    expect(approvalRequests).toHaveLength(beforeBackground + 1)
+    expect(approvalRequests.at(-1)).toMatchObject({ agent: { id: 'agent-1' }, callId: 'call-1', toolName: 'oceandive_act' })
+    expect(approvalRequests.at(-1)).not.toHaveProperty('signal')
+    expect(await service.stop()).toEqual({ stopped: true })
+    expect(await service.act(['type "send Bob the report"']))
+      .toEqual(['type "send Bob the report" (denied)'])
+    expect(approvalRequests).toHaveLength(beforeBackground + 1)
   })
 
   it('starts the dsh LLM bridge for runtime.provider dsh:<model> and hands its endpoint to the runtime', async () => {

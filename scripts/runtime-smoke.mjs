@@ -10,7 +10,7 @@
  *   OCEANDIVE_PYTHON=/path/to/venv/bin/python node scripts/runtime-smoke.mjs
  */
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer as createHttpServer } from 'node:http'
 import { createConnection, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -345,6 +345,15 @@ try {
       const malformed = await sendRaw(off.socketPath, 'not json\n')
       check(typeof malformed.error === 'string', 'malformed JSON returns an error reply')
     }
+
+    // App-client-only lines fail clearly in the local bundled runtime (external brain needed).
+    await call(off.socketPath, { op: 'set_mode', mode: 'drive' })
+    const opened = await call(off.socketPath, { op: 'act', lines: ['open "https://example.com"'] })
+    check(opened.value?.[0]?.includes('open needs the Freefall app client') === true,
+      'open reports that it needs the Freefall app client in the bundled runtime')
+    const copied = await call(off.socketPath, { op: 'act', lines: ['copy 0 0 10 10'] })
+    check(copied.value?.[0]?.includes('copy needs the Freefall app client') === true,
+      'copy reports that it needs the Freefall app client in the bundled runtime')
   } finally {
     await off.stop()
   }
@@ -466,6 +475,8 @@ try {
   const tuned = await startRuntime('tuned', [
     '--confirmations', 'on', '--display', '0', '--exclude-bundle-id', 'com.example.Bank',
     '--fps', '2.5', '--max-edge', '640', '--jpeg-quality', '60',
+    '--capture-backend', 'auto', '--max-turns', '2', '--max-seconds', '30', '--max-tokens', '256',
+    '--frames-per-turn', '2', '--risk-threshold', '0.8', '--risk-timeout-ms', '1500', '--log-sessions', 'on',
     '--provider', 'deepseek:deepseek-flash', '--decider', 'local',
   ])
   try {
@@ -478,6 +489,9 @@ try {
   } finally {
     await tuned.stop()
   }
+  const runsDir = join(work, 'tuned', 'runs')
+  const runFiles = existsSync(runsDir) ? readdirSync(runsDir).filter((name) => name.endsWith('.jsonl')) : []
+  check(runFiles.length > 0, 'runtime.logSessions writes Freefall session telemetry JSONL under runs/')
 
   // 8. Freefall's dsh:<model> planner provider forwards model calls to a loopback
   // OpenAI-compatible bridge (the plugin runs the real dsh ctx.llm bridge).
@@ -533,6 +547,15 @@ try {
         && request.body?.model === 'smoke-model'
         && JSON.stringify(request.body?.messages ?? []).includes('Is the screen visible?')),
     'structured:dsh:<model> decider answers through the dsh LLM bridge')
+    const perCall = await call(structured.socketPath, {
+      op: 'decide',
+      decider: 'structured:dsh:smoke-model',
+      questions: [{ name: 'again', kind: 'predicate', instructions: 'Is the screen still visible?' }],
+    })
+    check(perCall.value?.[0]?.probability === 0.9
+      && perCall.value?.[0]?.backend === 'structured:dsh:smoke-model'
+      && fakeDeciderLlm.requests.some((request) => JSON.stringify(request.body?.messages ?? []).includes('Is the screen still visible?')),
+    'a per-call decide decider override reaches Freefall and the dsh LLM bridge')
   } finally {
     await structured.stop()
     await fakeDeciderLlm.stop()

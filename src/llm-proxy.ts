@@ -19,6 +19,7 @@ const MAX_OUTPUT_TOKENS = 8192
 
 interface LlmStreamLike {
   stream(options: GenerateOptions): AsyncIterable<unknown>
+  resolveModelInfo?(provider: string, model: string, signal?: AbortSignal): Promise<unknown>
 }
 
 interface AttachmentsLike {
@@ -267,6 +268,23 @@ export class LlmProxy {
       const options = await this.convertRequest(body, abort.signal)
       const llm = asLlm(this.getLlm())
       if (llm === undefined) throw new ProxyError(503, 'dsh ctx.llm service is unavailable')
+      if (options.messages.some((message) => message.content.some((block) => block.type === 'image'))
+        && typeof llm.resolveModelInfo === 'function') {
+        try {
+          const info = await llm.resolveModelInfo(this.provider, options.model, abort.signal)
+          if (isRecord(info) && Array.isArray(info.inputModalities)
+            && !info.inputModalities.includes('image')) {
+            throw new ProxyError(
+              400,
+              `dsh model ${this.provider}/${options.model} declares no image input; select an image-capable planner model`,
+            )
+          }
+        } catch (error) {
+          if (error instanceof ProxyError) throw error
+          if (abort.signal.aborted) return
+          // Adapters without modality metadata fall through to ctx.llm's own validation.
+        }
+      }
       let iterable: AsyncIterable<unknown>
       try {
         iterable = llm.stream(options)

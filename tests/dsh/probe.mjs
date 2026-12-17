@@ -111,6 +111,7 @@ export async function apply(ctx) {
     await call('oceandive_set_mode', { mode: 'dry-run' })
     await call('oceandive_set_mode', { mode: 'turbo' })
     await call('oceandive_stop', {})
+    await call('oceandive_history', {})
 
     report.done = true
     flush()

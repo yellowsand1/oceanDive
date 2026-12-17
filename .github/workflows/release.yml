@@ -80,7 +80,7 @@ jobs:
           tarball="oceanDive-${VERSION}.tgz"
           test -f "$tarball"
           tar -tzf "$tarball" > "$RUNNER_TEMP/tarball-files.txt"
-          for file in             package/package.json             package/cordis.patch.yml             package/lib/index.js             package/lib/runtime.js             package/python/oceandive_runtime.py             package/vendor/freefall/requirements-runtime.txt             package/vendor/freefall/LICENSE             package/vendor/freefall/UPSTREAM.md             package/vendor/freefall/src/freefall/server/session.py             package/vendor/freefall/src/freefall/mcp/__init__.py; do
+          for file in             package/package.json             package/cordis.patch.yml             package/lib/index.js             package/lib/runtime.js             package/lib/confirm.js             package/lib/llm-proxy.js             package/lib/history.js             package/docs/gaps.md             package/python/oceandive_runtime.py             package/vendor/freefall/requirements-runtime.txt             package/vendor/freefall/LICENSE             package/vendor/freefall/UPSTREAM.md             package/vendor/freefall/src/freefall/server/session.py             package/vendor/freefall/src/freefall/mcp/__init__.py; do
             grep -qx "$file" "$RUNNER_TEMP/tarball-files.txt" || { echo "::error::missing $file in $tarball"; exit 1; }
           done
           if grep -qE '(^|/)__pycache__(/|$)|\.pyc$' "$RUNNER_TEMP/tarball-files.txt"; then

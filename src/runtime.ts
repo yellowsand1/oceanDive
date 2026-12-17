@@ -94,6 +94,22 @@ export interface BundledRuntimeOptions {
   maxEdge?: number
   /** JPEG quality of captured frames. */
   jpegQuality?: number
+  /** Capture backend preference (auto, sck, mss). */
+  captureBackend?: string
+  /** Maximum planner turns per task (0 = Freefall mode default). */
+  maxTurns?: number
+  /** Maximum seconds one planner task or batch may run. */
+  maxSeconds?: number
+  /** Maximum output tokens per planner turn. */
+  maxTokens?: number
+  /** Frames sent to the planner per turn. */
+  framesPerTurn?: number
+  /** Risk score at or above which the safety gate asks. */
+  riskThreshold?: number
+  /** Safety-gate decider timeout in milliseconds. */
+  riskTimeoutMs?: number
+  /** Write Freefall session telemetry JSONL under the runtime directory. */
+  logSessions?: boolean
   /** Platform override for tests; defaults to process.platform. */
   platform?: NodeJS.Platform
   /** How long to wait for the control endpoint after spawning; defaults to 30 seconds. */
@@ -303,6 +319,14 @@ export class BundledRuntime {
     if (this.options.fps !== undefined) args.push('--fps', String(this.options.fps))
     if (this.options.maxEdge !== undefined) args.push('--max-edge', String(this.options.maxEdge))
     if (this.options.jpegQuality !== undefined) args.push('--jpeg-quality', String(this.options.jpegQuality))
+    if (this.options.captureBackend !== undefined) args.push('--capture-backend', this.options.captureBackend)
+    if (this.options.maxTurns !== undefined) args.push('--max-turns', String(this.options.maxTurns))
+    if (this.options.maxSeconds !== undefined) args.push('--max-seconds', String(this.options.maxSeconds))
+    if (this.options.maxTokens !== undefined) args.push('--max-tokens', String(this.options.maxTokens))
+    if (this.options.framesPerTurn !== undefined) args.push('--frames-per-turn', String(this.options.framesPerTurn))
+    if (this.options.riskThreshold !== undefined) args.push('--risk-threshold', String(this.options.riskThreshold))
+    if (this.options.riskTimeoutMs !== undefined) args.push('--risk-timeout-ms', String(this.options.riskTimeoutMs))
+    if (this.options.logSessions !== undefined) args.push('--log-sessions', this.options.logSessions ? 'on' : 'off')
 
     this.writeLog(`# ${new Date().toISOString()} starting ${python} ${args.join(' ')}\n`)
     const child = (this.options.spawnImpl ?? spawn)(python, args, {

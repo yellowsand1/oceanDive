@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- **Expanded runtime tuning and telemetry**: new `runtime.{captureBackend, maxTurns, maxSeconds, maxTokens,
+  framesPerTurn, riskThreshold, riskTimeoutMs, logSessions}` options pass through to the bundled runtime;
+  `logSessions: true` writes Freefall session telemetry JSONL under `runtime.dir/runs`.
+- **`oceandive_history` (12th tool) + history reader**: `src/history.ts` reads recent Freefall telemetry events from
+  the bundled runtime's `runs/*.jsonl` (newest 20 files, malformed/truncated lines skipped, `limit` 1–200, default
+  50). Returns `enabled: false` before logging is on; external brains return a clear bundled-runtime error.
+- **Per-call decider override and model guard**: `oceandive_decide` accepts optional `decider` for the bundled
+  runtime (for example `structured:dsh:<model>`), scoped with a Python `contextvars.ContextVar`; the dsh LLM bridge
+  now rejects requests carrying images when `llm.resolveModelInfo` reports no `image` input modality with a clear 400.
+  Freefall's missing-key error maps to an actionable hint for both `deepseek:*` and `dsh:<model>`.
+- **Long-task/confirmation improvements**: background `run_task` retains the captured approval context (without the
+  finished tool signal) until the task finishes/stops so later confirmations can still ask dsh while its turn is open
+  (still fail-closed with no open turn/answerer); `oceandive_task_status` accepts `wait_ms` (0–30000) to poll until a
+  task completes, cancellable via the tool signal.
+- **Real dsh `ctx.llm` integration and cross-platform CI**: the real-profile probe registers a fake dsh `LlmAdapter`
+  and, with the bundled runtime, exercises the planner prompt + screen image over the loopback bridge, a per-call
+  `structured:dsh:<model>` decider, background `run_task`/`task_status` and `oceandive_history`. A new CI
+  `integration` job runs the fake-control and bundled real-profile flows on macOS and Windows (`dsh.cmd` handling).
+- **Honest app-only failures pinned by tests**: runtime smoke asserts live `open`/`copy` lines report
+  `needs the Freefall app client`; background mode, `#N` elements, pointer lane, guide overlay and private capture
+  remain unavailable without the Freefall app client and are documented in `docs/gaps.md`.
+- New tests: `tests/llm-proxy.test.ts` (now 5), `tests/unit.test.ts` history reader tests, `tests/plugin.test.ts`
+  history/decider/wait_ms validation, `tests/runtime.test.ts` background approval/wait behavior and startup flags;
+  runtime smoke now runs 51 checks. `pnpm test` now runs 7 files / 88 tests.
+
 - **Real OS input monitor and kill switch in the bundled runtime**: Freefall's `UserInputMonitor` and shared
   `KillSwitch` are wired to the local runtime. Esc twice stops the current run before its next input, real user
   input interrupts the active run, and the switch resets before the next `act`/`decide`/`run_task`. The startup line
@@ -26,10 +51,9 @@
 - New tests: `tests/confirm.test.ts` (4), `tests/llm-proxy.test.ts` (4), `OceanDiveService` approval routing and LLM
   bridge startup in `tests/runtime.test.ts` (now 15), config validation in `tests/unit.test.ts`, and runtime smoke
   checks for kill switch, user-input interruption, confirmation bridge, monitor refusal, capture tuning and the
-  `dsh:<model>` planner route and `structured:dsh:<model>` decider through a fake OpenAI-compatible bridge (47 checks
-  total). `pnpm test` now runs 7 files
-  / 85 tests. Added `docs/gaps.md` with the honest gap audit and roadmap, and updated READMEs, Skill and
-  reverse-engineering notes.
+  `dsh:<model>` planner route and `structured:dsh:<model>` decider through a fake OpenAI-compatible bridge (included
+  in the 51 checks total below). `pnpm test` runs 7 files / 88 tests. Added `docs/gaps.md` with the honest gap audit
+  and roadmap, and updated READMEs, Skill and reverse-engineering notes.
 - Expanded bundled-runtime coverage: unit tests for venv/bootstrap failures, requirements stamp invalidation,
   startup timeout, concurrent `ensureStarted`, the win32 loopback-token endpoint and runtime startup errors surfaced
   through the service; runtime smoke tests for protocol errors, stale endpoints, startup exit codes and Windows

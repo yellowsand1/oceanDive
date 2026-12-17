@@ -50,6 +50,12 @@ export interface CallOptions {
   timeoutMs?: number
 }
 
+/** Per-call options for {@link OceanDiveClient.decide}. */
+export interface DecideOptions extends CallOptions {
+  /** Decision backend override (Freefall spec, e.g. `local` or `structured:dsh:<model>`; bundled runtime only). */
+  decider?: string
+}
+
 /** Arguments accepted by the brain's `run_task` operation. */
 export interface RunTaskArgs {
   text: string
@@ -74,6 +80,12 @@ function remoteError(remote: string): OceanDiveRemoteError {
     case 'mode unavailable on this client':
       return new OceanDiveRemoteError(remote, `${remote}: the connected Freefall client does not offer that mode (the bundled runtime offers dry-run, drive and guide; background needs the Freefall app client or an external brain)`)
     default:
+      if (remote.startsWith('No key for ')) {
+        return new OceanDiveRemoteError(
+          remote,
+          `${remote}: configure a planner/decider model for Freefall (for example runtime.provider: "deepseek:deepseek-flash" with DEEPSEEK_API_KEY, or runtime.provider: "dsh:<model>" with runtime.dshLlmProvider) or use a local/fake backend`,
+        )
+      }
       return new OceanDiveRemoteError(remote)
   }
 }
@@ -295,8 +307,11 @@ export class OceanDiveClient {
   }
 
   /** Ask the brain's decision backend typed questions about the current frame. */
-  async decide(questions: readonly DecisionQuestion[], options: CallOptions = {}): Promise<DecisionAnswer[]> {
-    return parseAnswers(await this.call('decide', { questions: questions.map(normalizeQuestion) }, options))
+  async decide(questions: readonly DecisionQuestion[], options: DecideOptions = {}): Promise<DecisionAnswer[]> {
+    return parseAnswers(await this.call('decide', {
+      questions: questions.map(normalizeQuestion),
+      ...(options.decider === undefined ? {} : { decider: options.decider }),
+    }, options))
   }
 
   /** Start a task in the given (or current) mode; resolves to the new task description. */

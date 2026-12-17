@@ -45,9 +45,9 @@ if (!process.env.DSH_HOME) {
 }
 
 const EXPECTED_TOOLS = [
-  'oceandive_act', 'oceandive_check', 'oceandive_decide', 'oceandive_instant', 'oceandive_observe',
-  'oceandive_point', 'oceandive_run_task', 'oceandive_set_mode', 'oceandive_stop', 'oceandive_task_status',
-  'oceandive_tasks',
+  'oceandive_act', 'oceandive_check', 'oceandive_decide', 'oceandive_history', 'oceandive_instant',
+  'oceandive_observe', 'oceandive_point', 'oceandive_run_task', 'oceandive_set_mode', 'oceandive_stop',
+  'oceandive_task_status', 'oceandive_tasks',
 ]
 
 const work = mkdtempSync(join(tmpdir(), 'oceandive-integration-'))
@@ -67,7 +67,10 @@ if (bundled) {
     `      dir: ${JSON.stringify(join(work, 'runtime'))}`,
     '      allowDrive: true',
     '      confirmations: false',
+    '      provider: "dsh:fake-planner"',
+    '      dshLlmProvider: oceandive-fake',
     '      decider: local',
+    '      logSessions: true',
     `      bootstrap: ${bootstrap ? 'true' : 'false'}`,
     '- insert:',
     '    - id: oceandive-integration-probe',
@@ -99,11 +102,19 @@ const childEnv = {
   } : {}),
 }
 
-const child = spawn('dsh', ['--profile', profile, '--patch', patchPath, '--no-open', '--port', '0', '--host', '127.0.0.1'], {
-  cwd: REPO,
-  env: childEnv,
-  stdio: ['ignore', 'pipe', 'pipe'],
-})
+const dshArgs = ['--profile', profile, '--patch', patchPath, '--no-open', '--port', '0', '--host', '127.0.0.1']
+const isWindows = process.platform === 'win32'
+const child = spawn(
+  isWindows ? 'dsh.cmd' : 'dsh',
+  isWindows ? dshArgs.map((arg) => (/\s/.test(arg) ? `"${arg}"` : arg)) : dshArgs,
+  {
+    cwd: REPO,
+    env: childEnv,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+    ...(isWindows ? { shell: true } : {}),
+  },
+)
 let output = ''
 child.stdout.on('data', (chunk) => { output += chunk })
 child.stderr.on('data', (chunk) => { output += chunk })
@@ -162,7 +173,7 @@ for (const [index, call] of report.calls.entries()) {
 }
 
 check(report.service?.type === 'object' && report.service?.observe === 'function', 'ctx.oceandive service is mounted')
-check(JSON.stringify(report.tools) === JSON.stringify(EXPECTED_TOOLS), `eleven oceandive_* tools registered (${report.tools.length})`)
+check(JSON.stringify(report.tools) === JSON.stringify(EXPECTED_TOOLS), `twelve oceandive_* tools registered (${report.tools.length})`)
 check(
   report.skill?.name === 'oceandive' && report.skill?.source === 'runtime' && report.skill.chars > 1000,
   `runtime Skill oceandive loaded (${report.skill?.chars} chars)`,
@@ -233,6 +244,33 @@ if (bundled) {
   check(callAt(13).isError === true && String(callAt(13).error).includes('must be one of'), 'oceandive_set_mode rejects unknown modes')
   check(!callAt(14).isError && textOf(callAt(14)).includes('Stopped the current oceanDive task and cancelled pending commands.'),
     'oceandive_stop stops the task')
+
+  // 15-18: non-instant task planned through the real dsh ctx.llm service and a fake adapter
+  check(!callAt(15).isError && textOf(callAt(15)).includes('oceanDive mode is now drive.'), 'oceandive_set_mode switches to drive for the planner run')
+  check(!callAt(16).isError && textOf(callAt(16)).includes('look at the screen and prove the dsh model bridge works')
+    && textOf(callAt(16)).includes('"origin": "model"'),
+  'oceandive_run_task starts a non-instant planning task in the bundled runtime')
+  const llmCalls = Array.isArray(report.llmCalls) ? report.llmCalls : []
+  const plannerCall = llmCalls.find((entry) => String(entry.text ?? '').includes('dsh model bridge works'))
+  check(plannerCall?.provider === 'oceandive-fake'
+    && plannerCall?.model === 'fake-planner'
+    && plannerCall?.system.length > 0
+    && Array.isArray(plannerCall?.roles)
+    && plannerCall.roles.includes('user')
+    && plannerCall?.images?.some((image) => image.mediaType === 'image/jpeg' && typeof image.attachmentId === 'string'),
+  'the real dsh ctx.llm adapter receives the planner prompt and screen image through the loopback bridge')
+  check(!callAt(17).isError && textOf(callAt(17)).includes('"task_id": 2'), 'oceandive_task_status returns the planned task')
+  check(!callAt(18).isError && textOf(callAt(18)).includes('"probability": 0.9')
+    && textOf(callAt(18)).includes('structured:dsh:fake-planner'),
+  'a per-call structured:dsh decider override answers through the real dsh ctx.llm adapter')
+  check(!callAt(19).isError && textOf(callAt(19)).includes('Stopped the current oceanDive task and cancelled pending commands.'),
+    'oceandive_stop stops the planner task')
+  const historyCall = callAt(20)
+  let historyJson = null
+  try { historyJson = JSON.parse(textOf(historyCall)) } catch {}
+  check(!historyCall.isError && historyJson?.enabled === true && historyJson?.files >= 1
+    && Array.isArray(historyJson?.events) && historyJson.events.length > 0,
+  'oceandive_history reads real Freefall telemetry JSONL from the bundled runtime')
 } else {
   // 0: oceandive_check (offline safety gate)
   const checkCall = callAt(0)
@@ -281,6 +319,9 @@ if (bundled) {
   // 12: stop
   check(!callAt(12).isError && textOf(callAt(12)).includes('Stopped the current oceanDive task and cancelled pending commands.'),
     'oceandive_stop stops the task')
+  // 13: history is available only with the bundled runtime
+  check(callAt(13).isError === true && String(callAt(13).error).includes('bundled runtime'),
+    'oceandive_history explains that session history needs the bundled runtime')
 }
 
 if (failures.length > 0) {

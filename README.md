@@ -7,7 +7,7 @@ English | [中文](README.zh.md)
 
 A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`) plugin that brings
 [Freefall](https://github.com/walidboulanouar/freefall) — a voice-and-screen computer-use agent — into Harness as a
-service, eleven model-facing tools and a runtime Skill.
+service, twelve model-facing tools and a runtime Skill.
 
 By default the plugin starts its own **bundled Freefall runtime**: a vendored copy of Freefall 0.2.0's Python brain
 (plus its local screen capture and input backends), launched on a private local control channel. No separate Freefall
@@ -24,7 +24,7 @@ two tools work without any runtime at all:
 
 ## What it provides
 
-One bundle row (`id: oceandive`) mounts a Cordis service `ctx.oceandive`, eleven tools and one runtime Skill.
+One bundle row (`id: oceandive`) mounts a Cordis service `ctx.oceandive`, twelve tools and one runtime Skill.
 
 | Tool | Needs the runtime? | What it does |
 |---|---|---|
@@ -34,8 +34,9 @@ One bundle row (`id: oceandive`) mounts a Cordis service `ctx.oceandive`, eleven
 | `oceandive_check` | no | Runs lines through a ported copy of Freefall's safety gate with its offline heuristic risk checker; reports allow / confirm / deny / skipped per line. |
 | `oceandive_decide` | yes | Asks the brain's configured decision backend typed `predicate`, `choice` or `score` questions about the current screen. |
 | `oceandive_run_task` | yes | Starts a natural-language task for Freefall's planner (optional mode, planner `provider`, `decider` override); returns the task immediately. |
-| `oceandive_task_status` | yes | Looks up one task by numeric id: title, state, notes, origin. |
+| `oceandive_task_status` | yes | Looks up one task by numeric id: title, state, notes, origin; optional `wait_ms` polls until done (max 30s). |
 | `oceandive_tasks` | yes | Lists the brain's tasks. |
+| `oceandive_history` | bundled runtime | Reads recent Freefall session telemetry events from `runtime.dir/runs/*.jsonl` when `runtime.logSessions` is on. |
 | `oceandive_point` | yes | Hands one short mouse step (e.g. `Click the "Apply" button`) to Freefall's optional pointer lane (Dexter). |
 | `oceandive_stop` | yes | Cancels the current task and pending commands. |
 | `oceandive_set_mode` | yes | Switches modes while idle: `dry-run`, `drive` (bundled runtime with `runtime.allowDrive: true`, or app consent), `guide`; `background` needs the Freefall app client. |
@@ -156,6 +157,14 @@ patch replaces the row's whole `config`, so restate any keys you keep:
 | `runtime.fps` | unset (`4`) | Bundled runtime capture rate in frames per second (0.1–30). |
 | `runtime.maxEdge` | unset (`1280`) | Bundled runtime longest edge of a captured frame in pixels (320–4096). |
 | `runtime.jpegQuality` | unset (`70`) | Bundled runtime JPEG quality of captured frames (1–100). |
+| `runtime.captureBackend` | unset (`auto`) | Capture backend preference: `auto`, `sck` (macOS ScreenCaptureKit) or `mss`. Bundled runtime only. |
+| `runtime.maxTurns` | unset | Maximum planner turns per task (`0` = Freefall mode default, up to 100). Bundled runtime only. |
+| `runtime.maxSeconds` | unset (`120`) | Maximum seconds one planner task or batch may run (1–3600). Bundled runtime only. |
+| `runtime.maxTokens` | unset (`600`) | Maximum output tokens per planner turn (64–8192). Bundled runtime only. |
+| `runtime.framesPerTurn` | unset (`1`) | Frames sent to the planner per turn (1–8). Bundled runtime only. |
+| `runtime.riskThreshold` | unset (`0.6`) | Risk score at or above which the safety gate asks (0–1). Bundled runtime only. |
+| `runtime.riskTimeoutMs` | unset (`2500`) | Safety-gate decider timeout in milliseconds (100–60000). Bundled runtime only. |
+| `runtime.logSessions` | `false` | Write Freefall session telemetry JSONL (timings/events; typed text can appear) under `runtime.dir/runs`, readable by `oceandive_history`. Bundled runtime only. |
 | `check.confirmations` | `true` | Offline check: whether risky actions would ask for confirmation. |
 | `check.threshold` | `0.6` | Offline check: risk score (0–1) at or above which an action asks. |
 | `check.levels` | `5` | Offline check: number of risk levels (2–10). |
@@ -277,7 +286,9 @@ reason) and `oceandive_instant` never produces them.
   (configured in dsh, using dsh's own model provider and credentials). This plugin sends an observed frame to dsh's
   attachment store (when the attachments service is present) so the model can see it as a tool result image. The
   optional dsh LLM bridge listens only on `127.0.0.1` behind a per-start random bearer token and keeps planner
-  requests on loopback inside the plugin.
+  requests on loopback inside the plugin. `runtime.logSessions` writes Freefall telemetry JSONL under the private
+  runtime directory (owner-only; turn records can contain typed text), and `oceandive_history` only reads that
+  directory.
 - The plugin never reads, stores or asks for credentials. Freefall's gate and command parser refuse overlay text that
   asks for passwords or codes; password and secure fields are Freefall's business and are never read by this plugin.
 - `oceandive_act` and `oceandive_point` go through the brain's real safety gate, current mode and confirmations
@@ -303,12 +314,14 @@ reason) and `oceandive_instant` never produces them.
   `0.3.0-rc.2` as compatible.
 - **Actually exercised here (dsh 0.2.2-rc.1, Node 24.14)**: installed the bundle into a temporary profile with
   `dsh plugin add` both from the local checkout and from the packed tarball, confirmed `--dump-config` shows the layer,
-  booted the web profile with the plugin and a probe plugin, and saw `ctx.oceandive`, the eleven tools and the
+  booted the web profile with the plugin and a probe plugin, and saw `ctx.oceandive`, the twelve tools and the
   `oceandive` runtime Skill registered. The probe also executed the tools through dsh's real tool executor (argument
   validation, canonical output validation, content rendering) against a fake control server, and separately with the
   plugin's bundled runtime (still frame + recording input backend, `runtime.allowDrive: true`, `confirmations` off)
-  including recorded pointer/keyboard events and an instant task. The default managed-venv bootstrap was run once with
-  a real Python 3.11 here (pip install into `runtime.dir/venv`).
+  including recorded pointer/keyboard events, tasks, the real dsh `ctx.llm` service with a fake adapter (planner prompt
+  and screen image crossing the loopback bridge), a per-call `structured:dsh` decider override and `oceandive_history`
+  reading the runtime's telemetry JSONL. The default managed-venv bootstrap was run once with a real Python 3.11 here
+  (pip install into `runtime.dir/venv`).
 - **dsh 0.3.0-rc.2**: the APIs this plugin uses (`defineTool`, `ToolDefinition.output`, `validateJsonSchemaValue` is
   used only in tests, `SkillRegistration`, `AttachmentStore.saveImage`, Cordis `Service`/`Context`) were checked
   against the 0.3.0-rc.2 source tree, but that release was not booted here.
@@ -320,8 +333,8 @@ reason) and `oceandive_instant` never produces them.
   drive without an input monitor, capture tuning flags, and the `dsh:<model>` planner route through a fake
   OpenAI-compatible bridge; supervisor unit tests cover managed-venv bootstrap and failures, requirements stamp
   invalidation, startup timeout, concurrent startup, the win32 loopback-token endpoint, confirmation bridge
-  fail-closed paths, the dsh LLM bridge (`tests/llm-proxy.test.ts`) and approval routing. `pnpm test` currently runs
-  7 files / 85 tests; `scripts/runtime-smoke.mjs` runs 47 checks. CI runs the runtime smoke on Ubuntu, macOS and Windows. Real ScreenCaptureKit capture through the
+  fail-closed paths, the dsh LLM bridge (`tests/llm-proxy.test.ts`), background approval retention, task wait polling
+  and history parsing. `pnpm test` currently runs 7 files / 88 tests; `scripts/runtime-smoke.mjs` runs 51 checks. CI runs the runtime smoke on Ubuntu, macOS and Windows. Real ScreenCaptureKit capture through the
   bundled runtime was verified on macOS; real OS input injection through Quartz/Win32 was not exercised by automated
   tests (events were recorded instead).
 - **External brain**: the control protocol is taken from Freefall 0.2.0's `mcp/__init__.py` (`Bridge`) and
@@ -396,7 +409,9 @@ Source layout:
 | `src/jpeg.ts` | JPEG SOF dimension reader used for frame sizes. |
 | `src/config.ts` | Schemastery `Config` schema and `resolveConfig`. |
 | `src/operations.ts` | Offline `runCheck` (safety gate preview) and `runInstant` (instant match + plan). |
-| `src/tools.ts` | The eleven `defineTool` definitions, schemas and renderers. |
+| `src/tools.ts` | The twelve `defineTool` definitions, schemas and renderers. |
+| `src/history.ts` | Local Freefall telemetry JSONL reader for `oceandive_history`. |
+| `src/llm-proxy.ts` | Loopback OpenAI-compatible bridge from Freefall's `dsh:<model>` provider to dsh `ctx.llm`. |
 | `src/skill.ts` | The `oceandive` runtime Skill content. |
 | `src/service.ts` | `OceanDiveService` (`ctx.oceandive`): registration, observation image attachment, host methods. |
 | `src/index.ts` | Default service export plus public named exports. |
@@ -419,7 +434,7 @@ Source layout:
 - **package** — runs `pnpm pack`, checks the tarball file list (including `python/` and `vendor/freefall/` sources, no
   Python bytecode caches), installs both the tarball and the checkout into fresh dsh 0.2.2-rc.1 profiles to verify the
   composed `# == oceanDive` / `id: oceandive` row, then boots a web profile with a probe plugin and a fake brain Unix
-  socket and drives all eleven tools (plus image attachment and schema rejection checks) through the real
+  socket and drives all twelve tools (plus image attachment and schema rejection checks) through the real
   `ctx.tools.execute`; it then repeats the run with the plugin's bundled Freefall Python runtime (still frame +
   recording input backend, checking recorded events and the instant task flow), once with a preinstalled interpreter
   and once with the plugin-managed venv bootstrap.
@@ -454,6 +469,8 @@ GitHub Actions and pnpm dependencies updated weekly.
   `runtime.dshLlmProvider: <registered dsh route>`; the bridge needs dsh's attachments service for screen images and
   currently routes only the planner (not the safety-gate/decide decider, which stays on Freefall's decider or falls
   back to the offline `local` decider).
+- `oceandive_history` only reads logs written after `runtime.logSessions: true`, and only from the bundled runtime's
+  `runs/` directory; it is not a replay engine and does not read an external brain's logs.
 - Freefall Live (realtime voice/video) is not exposed by the control protocol or this plugin. See [docs/gaps.md](docs/gaps.md)
   for the full list of gaps and the roadmap.
 
