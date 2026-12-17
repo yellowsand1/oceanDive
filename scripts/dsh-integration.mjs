@@ -144,7 +144,14 @@ if (!exitInfo) {
 }
 
 function finish(code) {
-  rmSync(work, { recursive: true, force: true })
+  try {
+    rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  } catch (error) {
+    // On Windows the dsh child process can still hold the temporary directory
+    // briefly after its probe report is written; cleanup is best effort and
+    // must never turn a passing integration check into a failure.
+    console.warn(`warning: could not remove ${work}: ${error && error.message ? error.message : error}`)
+  }
   process.exit(code)
 }
 
