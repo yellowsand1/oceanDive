@@ -354,6 +354,9 @@ try {
     const copied = await call(off.socketPath, { op: 'act', lines: ['copy 0 0 10 10'] })
     check(copied.value?.[0]?.includes('copy needs the Freefall app client') === true,
       'copy reports that it needs the Freefall app client in the bundled runtime')
+    const elementLine = await call(off.socketPath, { op: 'act', lines: ['press #1'] })
+    check(elementLine.error === 'invalid command batch',
+      'accessibility element lines (#N) are rejected without a client element table')
   } finally {
     await off.stop()
   }
@@ -454,6 +457,8 @@ try {
     check(granted.value?.[0]?.includes('(ok)') === true
       && confirmServer.requests.length === 1
       && confirmServer.requests[0]?.line === 'type "send Bob the report"'
+      && confirmServer.requests[0]?.source === 'act'
+      && confirmServer.requests[0]?.task_id === undefined
       && typeof confirmServer.requests[0]?.reason === 'string'
       && typeof confirmServer.requests[0]?.risk === 'number'
       && grantEvents.some((event) => event.kind === 'unicode' && event.text === 'send Bob the report'),
@@ -472,13 +477,14 @@ try {
   }
 
   // 7. Capture and display tuning flags reach Freefall's config loader.
+  const externalRunsDir = join(work, 'external-runs')
   const tuned = await startRuntime('tuned', [
     '--confirmations', 'on', '--display', '0', '--exclude-bundle-id', 'com.example.Bank',
     '--fps', '2.5', '--max-edge', '640', '--jpeg-quality', '60',
     '--capture-backend', 'auto', '--max-turns', '2', '--max-seconds', '30', '--max-tokens', '256',
     '--frames-per-turn', '2', '--risk-threshold', '0.8', '--risk-timeout-ms', '1500', '--log-sessions', 'on',
     '--provider', 'deepseek:deepseek-flash', '--decider', 'local',
-  ])
+  ], { FREEFALL_RUNS_DIR: externalRunsDir })
   try {
     const tunedObserved = await call(tuned.socketPath, { op: 'observe' })
     const tunedSize = jpegSize(Buffer.from(tunedObserved.value?.jpeg ?? '', 'base64'))
@@ -492,6 +498,8 @@ try {
   const runsDir = join(work, 'tuned', 'runs')
   const runFiles = existsSync(runsDir) ? readdirSync(runsDir).filter((name) => name.endsWith('.jsonl')) : []
   check(runFiles.length > 0, 'runtime.logSessions writes Freefall session telemetry JSONL under runs/')
+  check(!existsSync(externalRunsDir),
+    'bundled telemetry stays under runtime.dir/runs even when FREEFALL_RUNS_DIR points elsewhere')
 
   // 8. Freefall's dsh:<model> planner provider forwards model calls to a loopback
   // OpenAI-compatible bridge (the plugin runs the real dsh ctx.llm bridge).

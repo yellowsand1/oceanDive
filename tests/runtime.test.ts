@@ -57,7 +57,10 @@ const respond = (req) => {
   else if (req.op === 'tasks') reply = { value: [task] }
   else if (req.op === 'stop') reply = { value: { stopped: true } }
   else if (req.op === 'run_task') reply = { value: { task_id: 2, title: req.text, state: 'active', notes: [], origin: 'model' } }
-  else if (req.op === 'task_status') reply = { value: { ...task, task_id: req.id } }
+  else if (req.op === 'task_status') {
+    const state = req.id === 2 && process.env.OCEANDIVE_FAKE_PY_TASK2_STATE ? process.env.OCEANDIVE_FAKE_PY_TASK2_STATE : task.state
+    reply = { value: { ...task, task_id: req.id, state } }
+  }
   else reply = { error: 'unknown operation' }
   log('op ' + req.op)
   return reply
@@ -69,7 +72,13 @@ const handle = (req, socket) => {
     const pending = net.createConnection(confirmEndpoint)
     let reply = ''
     pending.setEncoding('utf8')
-    pending.on('connect', () => pending.write(JSON.stringify({ line, reason: 'fake risk', risk: 0.9 }) + '\\n'))
+    const source = process.env.OCEANDIVE_FAKE_PY_ASK_SOURCE || 'act'
+    const askTaskId = Number(process.env.OCEANDIVE_FAKE_PY_ASK_TASK_ID)
+    const askPayload = {
+      line, reason: 'fake risk', risk: 0.9, source,
+      ...(Number.isInteger(askTaskId) && askTaskId > 0 ? { task_id: askTaskId } : {}),
+    }
+    pending.on('connect', () => pending.write(JSON.stringify(askPayload) + '\\n'))
     pending.on('data', (chunk) => { reply += chunk })
     pending.on('end', () => {
       let approved = false
@@ -533,20 +542,53 @@ describe('OceanDiveService with the bundled runtime', () => {
     expect(await service.act(['type "send Bob the report"']))
       .toEqual(['type "send Bob the report" (denied)'])
 
-    // A background planning task keeps its captured agent context after
-    // run_task returns, so a later confirmation can still ask dsh; stop clears it.
+  })
+
+  it('routes background task confirmations with their own context and clears them on terminal states', async () => {
+    const work = tempDir()
+    const ctx = new Context()
+    ctx.provide('tools', { register() { return () => {} } } as unknown as ToolsService)
+    ctx.provide('skills', { register() { return () => {} } } as unknown as SkillRegistry)
+    const approvalRequests: Record<string, unknown>[] = []
+    ctx.provide('approval', {
+      request: async (request: Record<string, unknown>) => {
+        approvalRequests.push(request)
+        return 'allowed-once'
+      },
+    } as never)
+    const saved = { ...process.env }
+    Object.assign(process.env, runtimeEnv(work, {
+      OCEANDIVE_FAKE_PY_ASK_CONFIRM: '1',
+      OCEANDIVE_FAKE_PY_ASK_SOURCE: 'task',
+      OCEANDIVE_FAKE_PY_ASK_TASK_ID: '2',
+      OCEANDIVE_FAKE_PY_TASK2_STATE: 'stopped',
+    }))
+    cleanups.push(() => { process.env = saved })
+    const config: OceanDiveConfig = {
+      runtime: { dir: join(work, 'runtime'), python: fakePython(), bootstrap: false, allowDrive: true, confirmations: true },
+    }
+    const fiber = await ctx.plugin(OceanDiveService, config)
+    cleanups.push(async () => { await fiber.dispose(); await new Promise((r) => setTimeout(r, 100)) })
+    const service = ctx.get('oceandive') as OceanDiveService
+    const signal = new AbortController().signal
+    const approval = { agent: { id: 'agent-1' }, callId: 'call-1', name: 'oceandive_run_task', signal }
+
     const started = await service.runTask({ text: 'plan in the background' }, signal, approval)
     expect(started.task_id).toBe(2)
-    const beforeBackground = approvalRequests.length
+    // The shim labels this confirmation as a task request with task id 2; the
+    // retained background context (without the finished tool signal) answers it.
     expect(await service.act(['type "send Bob the report"']))
       .toEqual(['type "send Bob the report" (approved)'])
-    expect(approvalRequests).toHaveLength(beforeBackground + 1)
-    expect(approvalRequests.at(-1)).toMatchObject({ agent: { id: 'agent-1' }, callId: 'call-1', toolName: 'oceandive_act' })
-    expect(approvalRequests.at(-1)).not.toHaveProperty('signal')
-    expect(await service.stop()).toEqual({ stopped: true })
+    expect(approvalRequests).toHaveLength(1)
+    expect(approvalRequests[0]).toMatchObject({ agent: { id: 'agent-1' }, callId: 'call-1', toolName: 'oceandive_run_task' })
+    expect(approvalRequests[0]).not.toHaveProperty('signal')
+
+    // A task whose state is terminal ("stopped", not only "done") clears the
+    // retained approval context, so later task confirmations fail closed.
+    expect((await service.taskStatus(2)).state).toBe('stopped')
     expect(await service.act(['type "send Bob the report"']))
       .toEqual(['type "send Bob the report" (denied)'])
-    expect(approvalRequests).toHaveLength(beforeBackground + 1)
+    expect(approvalRequests).toHaveLength(1)
   })
 
   it('starts the dsh LLM bridge for runtime.provider dsh:<model> and hands its endpoint to the runtime', async () => {

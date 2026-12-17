@@ -26,6 +26,10 @@ export interface ConfirmationRequest {
   reason: string
   /** Risk score when the gate produced one. */
   risk: number | null
+  /** `act` for a direct command batch; `task` for a background planning task; omitted by older shims. */
+  source?: 'act' | 'task'
+  /** Background task id when the shim knows it. */
+  taskId?: number
 }
 
 /** Options for {@link ConfirmationBridge}. */
@@ -151,11 +155,19 @@ export class ConfirmationBridge {
     if (typeof line !== 'string' || line.trim() === '' || line.length > 4096) return false
     if (reason !== undefined && typeof reason !== 'string') return false
     const risk = typeof record.risk === 'number' && Number.isFinite(record.risk) ? record.risk : null
+    const rawSource = record.source
+    if (rawSource !== undefined && rawSource !== 'act' && rawSource !== 'task') return false
+    const rawTaskId = record.task_id
+    if (rawTaskId !== undefined && (typeof rawTaskId !== 'number' || !Number.isInteger(rawTaskId) || rawTaskId < 1)) {
+      return false
+    }
     try {
       return (await this.handler({
         line,
         reason: typeof reason === 'string' ? reason.slice(0, 2000) : '',
         risk,
+        ...(rawSource === undefined ? {} : { source: rawSource }),
+        ...(rawTaskId === undefined ? {} : { taskId: rawTaskId }),
       })) === true
     } catch {
       return false

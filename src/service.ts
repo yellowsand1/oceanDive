@@ -37,6 +37,10 @@ function callOptions(signal?: AbortSignal): CallOptions {
   return signal === undefined ? {} : { signal }
 }
 
+function isTerminalTaskState(state: string): boolean {
+  return state !== 'active' && state !== 'queued'
+}
+
 function delay(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
@@ -167,13 +171,25 @@ export class OceanDiveService extends Service implements OceanDiveToolsHost {
       | { request?: (input: Record<string, unknown>) => Promise<string> }
       | undefined
     if (approval === undefined || typeof approval.request !== 'function') return false
-    // A confirmation carries no tool-call id, so only an unambiguous single
-    // active call (or the latest background planning task, when no call is
-    // active) may be approved; overlapping calls fail closed.
-    if (this.approvalContexts.size > 1) return false
-    const exec = this.approvalContexts.size === 1
-      ? this.approvalContexts.values().next().value as ToolApprovalContext
-      : this.backgroundApproval?.context
+    // The bundled shim labels confirmations from a direct act call ("act")
+    // or from a background planning task ("task", with its task id). Older
+    // shims/tests omit the label; fall back to the single active call or the
+    // retained background task, failing closed when ambiguous.
+    let exec: ToolApprovalContext | undefined
+    if (request.source === 'task') {
+      const pending = this.backgroundApproval
+      if (pending === undefined) return false
+      if (request.taskId !== undefined && pending.taskId !== undefined && request.taskId !== pending.taskId) return false
+      exec = pending.context
+    } else if (request.source === 'act') {
+      if (this.approvalContexts.size !== 1) return false
+      exec = this.approvalContexts.values().next().value as ToolApprovalContext
+    } else {
+      if (this.approvalContexts.size > 1) return false
+      exec = this.approvalContexts.size === 1
+        ? this.approvalContexts.values().next().value as ToolApprovalContext
+        : this.backgroundApproval?.context
+    }
     if (exec === undefined || exec.agent === undefined) return false
     const reason = `Freefall asks confirmation: ${request.line}${request.reason ? ` (${request.reason})` : ''}`
     try {
@@ -205,11 +221,17 @@ export class OceanDiveService extends Service implements OceanDiveToolsHost {
     this.backgroundApproval = undefined
   }
 
-  private clearBackgroundApprovalIfDone(tasks: readonly OceanDiveTask[]): void {
+  private clearBackgroundApprovalIfTerminal(tasks: readonly OceanDiveTask[]): void {
     const pending = this.backgroundApproval
     if (pending?.taskId === undefined) return
     const task = tasks.find((candidate) => candidate.task_id === pending.taskId)
-    if (task === undefined || task.state === 'done') this.clearBackgroundApproval()
+    if (task === undefined || isTerminalTaskState(task.state)) this.clearBackgroundApproval()
+  }
+
+  private clearBackgroundApprovalForTask(task: OceanDiveTask): void {
+    if (this.backgroundApproval?.taskId === task.task_id && isTerminalTaskState(task.state)) {
+      this.clearBackgroundApproval()
+    }
   }
 
   /** Make sure the bundled runtime is ready, then return the control client. */
@@ -259,7 +281,7 @@ export class OceanDiveService extends Service implements OceanDiveToolsHost {
         }
       }
     }
-    this.clearBackgroundApprovalIfDone(raw.tasks)
+    this.clearBackgroundApprovalIfTerminal(raw.tasks)
     return {
       seq: raw.seq,
       label: raw.label,
@@ -335,24 +357,22 @@ export class OceanDiveService extends Service implements OceanDiveToolsHost {
   async taskStatus(id: number, signal?: AbortSignal, waitMs = 0): Promise<OceanDiveTask> {
     const client = await this.onlineClient()
     const task = await client.taskStatus(id, callOptions(signal))
-    if (task.state === 'done' || waitMs <= 0) {
-      if (task.state === 'done' && this.backgroundApproval?.taskId === id) this.clearBackgroundApproval()
-      return task
-    }
+    this.clearBackgroundApprovalForTask(task)
+    if (isTerminalTaskState(task.state) || waitMs <= 0) return task
     const deadline = Date.now() + Math.min(waitMs, 30_000)
     let latest = task
-    while (latest.state !== 'done' && Date.now() < deadline) {
+    while (!isTerminalTaskState(latest.state) && Date.now() < deadline) {
       await delay(Math.min(250, Math.max(1, deadline - Date.now())), signal)
       latest = await client.taskStatus(id, callOptions(signal))
     }
-    if (latest.state === 'done' && this.backgroundApproval?.taskId === id) this.clearBackgroundApproval()
+    this.clearBackgroundApprovalForTask(latest)
     return latest
   }
 
   /** List the brain's tasks. */
   async tasks(signal?: AbortSignal): Promise<OceanDiveTask[]> {
     const tasks = await (await this.onlineClient()).tasks(callOptions(signal))
-    this.clearBackgroundApprovalIfDone(tasks)
+    this.clearBackgroundApprovalIfTerminal(tasks)
     return tasks
   }
 

@@ -73,6 +73,13 @@ describe('ConfirmationBridge', () => {
     await expect(sendUnix(endpoint, { line: 'type "send Bob"', reason: 'risk 0.90', risk: 0.9 }))
       .resolves.toEqual({ approved: true })
     expect(seen[0]).toEqual({ line: 'type "send Bob"', reason: 'risk 0.90', risk: 0.9 })
+    await expect(sendUnix(endpoint, { line: 'click 1 2', reason: 'task', source: 'task', task_id: 4 }))
+      .resolves.toEqual({ approved: true })
+    expect(seen[1]).toEqual({ line: 'click 1 2', reason: 'task', risk: null, source: 'task', taskId: 4 })
+    await expect(sendUnix(endpoint, { line: 'click 1 2', reason: 'bad source', source: 'other' }))
+      .resolves.toEqual({ approved: false })
+    await expect(sendUnix(endpoint, { line: 'click 1 2', reason: 'bad task id', source: 'task', task_id: 0 }))
+      .resolves.toEqual({ approved: false })
 
     await expect(sendUnix(endpoint, { line: 'deny me', reason: 'risky' })).resolves.toEqual({ approved: false })
     await expect(sendUnix(endpoint, { reason: 'missing line' })).resolves.toEqual({ approved: false })

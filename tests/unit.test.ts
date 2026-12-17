@@ -156,6 +156,8 @@ describe('config', () => {
       [{ runtime: { provider: 'dsh:' } }, /runtime\.provider/],
       [{ runtime: { provider: 'dsh:deepseek-flash' } }, /dshLlmProvider/],
       [{ runtime: { provider: 'dsh:deepseek-flash', dshLlmProvider: '' } }, /runtime\.dshLlmProvider/],
+      [{ runtime: { decider: 'structured:dsh:' } }, /runtime\.decider/],
+      [{ runtime: { decider: 'structured:dsh:deepseek-flash' } }, /dshLlmProvider/],
       [{ runtime: { display: -1 } }, /runtime\.display/],
       [{ runtime: { display: 1.5 } }, /runtime\.display/],
       [{ runtime: { excludeBundleIds: 'com.example.App' } }, /runtime\.excludeBundleIds/],

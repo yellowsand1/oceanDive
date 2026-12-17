@@ -210,6 +210,9 @@ def main(argv: list[str] | None = None) -> int:
         "risk_threshold": args.risk_threshold,
         "risk_timeout_s": None if args.risk_timeout_ms is None else args.risk_timeout_ms / 1000.0,
         "log_sessions": None if args.log_sessions is None else args.log_sessions == "on",
+        # Keep bundled telemetry inside the plugin's private runtime directory,
+        # regardless of a user's Freefall runs_dir config or FREEFALL_RUNS_DIR.
+        "runs_dir": str(Path(args.socket).resolve().parent / "runs"),
     }
     try:
         cfg = load_config(None, overrides)
@@ -311,6 +314,7 @@ def main(argv: list[str] | None = None) -> int:
     # Per-call decider override for `decide` (the control protocol keeps
     # `questions` compatible; only our local runtime understands `decider`).
     decide_override = contextvars.ContextVar("oceandive_decide_override", default=None)
+    direct_act = contextvars.ContextVar("oceandive_direct_act", default=False)
     original_get_decider = session_mod.get_decider
 
     def scoped_get_decider(spec, config=None):
@@ -332,9 +336,12 @@ def main(argv: list[str] | None = None) -> int:
             if isinstance(candidate, str) and candidate.strip():
                 override = candidate.strip()
         token = decide_override.set(override) if override is not None else None
+        act_token = direct_act.set(True) if op == "act" else None
         try:
             return await original_call(self, op, **kwargs)
         finally:
+            if act_token is not None:
+                direct_act.reset(act_token)
             if token is not None:
                 decide_override.reset(token)
 
@@ -348,6 +355,9 @@ def main(argv: list[str] | None = None) -> int:
     async def ask_confirmation(self, cmd, verdict):
         if not confirm_endpoint:
             return False
+        session = getattr(self, "s", None)
+        is_direct = bool(direct_act.get())
+        task_id = getattr(session, "current", None)
         payload = {
             "line": getattr(cmd, "raw", str(cmd)),
             "reason": str(getattr(verdict, "reason", "") or ""),
@@ -357,7 +367,10 @@ def main(argv: list[str] | None = None) -> int:
                 and math.isfinite(verdict.risk)
                 else None
             ),
+            "source": "act" if is_direct else "task",
         }
+        if not is_direct and isinstance(task_id, int):
+            payload["task_id"] = task_id
         writer = None
         try:
             async with asyncio.timeout(60):

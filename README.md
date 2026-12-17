@@ -148,7 +148,7 @@ patch replaces the row's whole `config`, so restate any keys you keep:
 | `runtime.dir` | `$DSH_HOME/oceandive/runtime` or `~/.cache/oceanDive/runtime` | Managed directory for the venv, runtime log and control endpoint. |
 | `runtime.bootstrap` | `true` | Create/update the managed venv from `vendor/freefall/requirements-runtime.txt` on first start. |
 | `runtime.allowDrive` | `false` | Allow Freefall `drive` mode (real pointer and keyboard input) in the bundled runtime. |
-| `runtime.confirmations` | `true` | Bundled runtime: `true` asks dsh approval for lines the gate would ask about, granting only on `allowed-once` and denying (`(not confirmed)`) when no approval channel/agent context is active; `false` applies Freefall's confirmations-off rules (quit/close still ask and can be approved or denied). Background `run_task` confirmations after the tool returned fail closed. |
+| `runtime.confirmations` | `true` | Bundled runtime: `true` asks dsh approval for lines the gate would ask about, granting only on `allowed-once` and denying (`(not confirmed)`) when no approval channel/agent context is active; `false` applies Freefall's confirmations-off rules (quit/close still ask and can be approved or denied). A background `run_task` keeps its own approval context after the tool returns: later confirmations can be approved while dsh still has an open turn for that agent, and fail closed when the turn is closed, the task ends (done or stopped) or no answerer is available. |
 | `runtime.provider` | unset | Optional planner provider override for `run_task`, e.g. `openrouter:google/gemini-3.1-flash-lite`, `deepseek:deepseek-flash` (with `DEEPSEEK_API_KEY` in the runtime environment), or `dsh:<model>` (with `runtime.dshLlmProvider`); Freefall's env vars and config still apply. |
 | `runtime.decider` | unset | Optional decision backend override for `decide` and the gate, e.g. `local` or `openai:gpt-6-luna` (falls back to `local` without a key). |
 | `runtime.dshLlmProvider` | unset | Registered dsh `ctx.llm` provider route (for example `deepseek`) for Freefall's `dsh:<model>` provider specs, used with `runtime.provider: dsh:<model>` and/or `runtime.decider: structured:dsh:<model>`. The bundled runtime then calls a loopback-only OpenAI-compatible bridge that forwards prompts and screen images (stored through dsh attachments) to `ctx.llm`. Bundled runtime only. |
@@ -255,17 +255,18 @@ reason) and `oceandive_instant` never produces them.
   land on; `under` and `context` are the strings the real gate would ask about. Each result carries `status`,
   `reason`, `risk`, `backend` and `fast`. This is deliberately a preview: the brain may run a different decider
   model, more targets, and app-side confirmations.
-- **`oceandive_decide`** (`questions: [{ name, kind, instructions, options?, levels? }]`): `choice` questions need
-  non-empty `options`; `score` questions take `levels` 2–10; `predicate` answers a probability. Only the documented
-  fields for each kind are sent to the brain. Answers come back normalized (`probability`, `choice`,
-  `probabilities`, `score`, `latency_ms`, `backend`, `confidence`).
+- **`oceandive_decide`** (`questions: [{ name, kind, instructions, options?, levels? }]`, optional `decider`): `choice`
+  questions need non-empty `options`; `score` questions take `levels` 2–10; `predicate` answers a probability. Only the
+  documented fields for each kind are sent to the brain. Answers come back normalized (`probability`, `choice`,
+  `probabilities`, `score`, `latency_ms`, `backend`, `confidence`). With the bundled runtime, `decider` overrides the
+  decision backend for this call (for example `local` or `structured:dsh:<model>` when `runtime.dshLlmProvider` is set).
 - **`oceandive_run_task`** (`text`, optional `mode`, `provider`, `decider`) calls the brain's `run_task`; the brain
   picks a routine or instant command when it can, else plans with its model. `drive` requires `runtime.allowDrive: true`
   (bundled runtime) or consent granted in the app (external brain). `provider`/`decider` are `vendor:model` strings
   such as `openrouter:anthropic/claude-haiku-5.5`, `fake:demo` or `local`. A non-instant task needs an API key for the
   planner provider configured for Freefall (for example `OPENROUTER_API_KEY`, or `runtime.provider`).
-- **`oceandive_task_status`** (`task_id`) / **`oceandive_tasks`** return normalized tasks
-  (`task_id`, `title`, `state`, `notes`, `origin`).
+- **`oceandive_task_status`** (`task_id`, optional `wait_ms`) / **`oceandive_tasks`** return normalized tasks
+  (`task_id`, `title`, `state`, `notes`, `origin`); `wait_ms` polls until the task is `done` or `stopped` (or the wait ends).
 - **`oceandive_point`** (`instruction`) sends one `point "..."` line through `act`, escaping `\` and `"` exactly like
   `freefall mcp`'s `freefall_point`. It needs the brain started with `FREEFALL_POINTER` and a client capturing one
   target app.
@@ -301,8 +302,9 @@ reason) and `oceandive_instant` never produces them.
 - If a line is denied or not confirmed, report it and ask the user. In the bundled runtime Freefall's own OS input
   monitor provides the kill switch (press Esc twice to stop the current run before its next input) and interrupts the
   current run on real user input; the next call starts fresh. If the input monitor is unavailable, a real drive
-  runtime refuses to start. `run_task` confirmations raised after the tool call returns have no active approval context
-  and fail closed.
+  runtime refuses to start. A background `run_task` keeps its own approval context after the tool call returns, so
+  its later confirmations can still request dsh approval while that agent's turn remains open; when the turn closes,
+  the task ends (done or stopped), or no answerer is available, they fail closed.
 - Tool failures keep the brain's original error text (and hints where the plugin adds them). Cancellation through
   `exec.signal` aborts the control connection; a call that timed out leaves no background work running in the plugin.
 
@@ -333,8 +335,8 @@ reason) and `oceandive_instant` never produces them.
   drive without an input monitor, capture tuning flags, and the `dsh:<model>` planner route through a fake
   OpenAI-compatible bridge; supervisor unit tests cover managed-venv bootstrap and failures, requirements stamp
   invalidation, startup timeout, concurrent startup, the win32 loopback-token endpoint, confirmation bridge
-  fail-closed paths, the dsh LLM bridge (`tests/llm-proxy.test.ts`), background approval retention, task wait polling
-  and history parsing. `pnpm test` currently runs 7 files / 88 tests; `scripts/runtime-smoke.mjs` runs 51 checks. CI runs the runtime smoke on Ubuntu, macOS and Windows. Real ScreenCaptureKit capture through the
+  fail-closed paths, source-aware background approval retention and terminal-state cleanup, task wait polling
+  (including stopped tasks) and history parsing. `pnpm test` currently runs 7 files / 89 tests; `scripts/runtime-smoke.mjs` runs 53 checks. CI runs the runtime smoke on Ubuntu, macOS and Windows. Real ScreenCaptureKit capture through the
   bundled runtime was verified on macOS; real OS input injection through Quartz/Win32 was not exercised by automated
   tests (events were recorded instead).
 - **External brain**: the control protocol is taken from Freefall 0.2.0's `mcp/__init__.py` (`Bridge`) and
@@ -461,14 +463,15 @@ GitHub Actions and pnpm dependencies updated weekly.
   monitor is available; Linux has no monitor, so real drive is refused) and `guide` as a non-acting planner (no
   visible drawing overlay). `background` mode, accessibility element commands (`#N`), the pointer lane
   (`oceandive_point`), `open`/`copy` lines and overlays need the Freefall app client (external brain).
-  `runtime.confirmations: true` routes confirm-required lines to dsh approval for interactive calls; confirmations
-  raised by a background `run_task` after the tool returned are denied.
+  `runtime.confirmations: true` routes confirm-required lines to dsh approval; background `run_task` confirmations
+  use the task's retained context while dsh has an open turn and fail closed otherwise.
 - `run_task` with a non-instant task needs a planner model. With the bundled runtime you can either let Freefall call
   its own provider (for example `runtime.provider: deepseek:deepseek-flash` with `DEEPSEEK_API_KEY`, or
   `OPENROUTER_API_KEY`) or route the planner through dsh's `ctx.llm` with `runtime.provider: dsh:<model>` plus
   `runtime.dshLlmProvider: <registered dsh route>`; the bridge needs dsh's attachments service for screen images and
-  currently routes only the planner (not the safety-gate/decide decider, which stays on Freefall's decider or falls
-  back to the offline `local` decider).
+  routes the planner plus Freefall's JSON `structured:dsh:<model>` decider (configured via `runtime.decider` or a
+  per-call `oceandive_decide` `decider`). Native decision backends and the offline `local` fallback are unchanged, and
+  a model whose resolved `inputModalities` lack `image` is rejected with a clear 400 before the upstream call.
 - `oceandive_history` only reads logs written after `runtime.logSessions: true`, and only from the bundled runtime's
   `runs/` directory; it is not a replay engine and does not read an external brain's logs.
 - Freefall Live (realtime voice/video) is not exposed by the control protocol or this plugin. See [docs/gaps.md](docs/gaps.md)

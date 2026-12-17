@@ -624,6 +624,19 @@ describe('task tools: oceandive_run_task, oceandive_task_status, oceandive_tasks
     await expect(run(mounted, 'oceandive_task_status', { task_id: 2, wait_ms: -1 })).rejects.toBeInstanceOf(ToolArgsError)
     await expect(run(mounted, 'oceandive_task_status', { task_id: 2, wait_ms: 30_001 })).rejects.toBeInstanceOf(ToolArgsError)
 
+    // A failed/interrupted Freefall task reports state "stopped": wait_ms must
+    // treat it as terminal instead of polling until the whole timeout.
+    const startedStopped = await run(mounted, 'oceandive_run_task', { text: 'will stop' }) as OceanDiveTask
+    const stopping = setTimeout(() => {
+      const task = brain.state.tasks.find((candidate) => candidate.task_id === startedStopped.task_id)
+      if (task !== undefined) task.state = 'stopped'
+    }, 120)
+    cleanups.push(() => clearTimeout(stopping))
+    const began = Date.now()
+    const stoppedWait = await run(mounted, 'oceandive_task_status', { task_id: startedStopped.task_id, wait_ms: 2000 }) as OceanDiveTask
+    expect(stoppedWait.state).toBe('stopped')
+    expect(Date.now() - began).toBeLessThan(1500)
+
     const mode = await run(mounted, 'oceandive_set_mode', { mode: 'guide' })
     expect(mode).toEqual({ mode: 'guide' })
     expect(render(mounted, 'oceandive_set_mode', { mode: 'guide' }, mode)[0]).toMatchObject({ type: 'text', text: 'oceanDive mode is now guide.' })

@@ -27,7 +27,8 @@ narrower tool (a shell command, an API, a file edit) cannot do it.
 | \`oceandive_check\` | Offline preview of the safety gate's verdicts for command lines (local heuristic checker). No brain needed. |
 | \`oceandive_decide\` | Ask the brain's decision backend typed predicate/choice/score questions about the screen. |
 | \`oceandive_run_task\` | Start a natural-language task for Freefall's planner; returns a task_id immediately. |
-| \`oceandive_task_status\`, \`oceandive_tasks\` | Follow one task or list them. |
+| \`oceandive_task_status\`, \`oceandive_tasks\` | Follow one task (optional \`wait_ms\` until done/stopped) or list them. |
+| \`oceandive_history\` | Read recent bundled-runtime session telemetry JSONL when \`runtime.logSessions\` is enabled. |
 | \`oceandive_point\` | Hand one short mouse step ("Click the \\"Apply\\" button") to the optional pointer lane. |
 | \`oceandive_stop\` | Cancel the current task and pending commands. |
 | \`oceandive_set_mode\` | Switch dry-run, background, drive or guide while idle. |
@@ -115,8 +116,10 @@ client. Never try to work around a mode refusal.
   allow-once lets the line run; without an approval channel, an active agent turn or
   a grant, the line is denied with "(not confirmed)". With confirmations off,
   Freefall's confirmations-off rules apply (quit/close shortcuts still ask, and can
-  be approved or denied). Confirmations raised by a background \`run_task\` after the
-  tool call returned have no active approval context and fail closed.
+  be approved or denied). A background \`run_task\` keeps its own approval context
+  after the tool returns: while dsh still has an open turn for that agent its later
+  confirmations can be approved; once the turn closes, the task ends, or dsh has no
+  answerer, they fail closed.
 - If a line is denied or not confirmed, do not rephrase it to get around the gate.
   Report what happened and ask the user.
 - Never ask the user for a password, verification code or payment details in an
@@ -129,6 +132,12 @@ client. Never try to work around a mode refusal.
 - \`oceandive_history\` reads the bundled runtime's local runs/*.jsonl telemetry
   (task starts, timings, run results) when the user enabled runtime.logSessions; it
   is unavailable with an external brain.
+- The bundled runtime has no Freefall app client: \`background\` mode, \`#N\`
+  accessibility elements, the pointer lane (\`oceandive_point\`), live \`open\`/\`copy\`
+  lines and visible guide/overlay drawing are not available. Those calls return
+  clear errors (for example "no pointer lane" or "open needs the Freefall app
+  client"); report that honestly and use coordinates, dry-run, drive (with
+  \`runtime.allowDrive\`) or an external Freefall app instead.
 - \`oceandive_act\` and \`oceandive_point\` can stop mid-batch: if a result mentions a
   denial or interruption, observe again before continuing.
 
@@ -148,7 +157,9 @@ returns \`matched: false\` when the phrase is not instant. With the brain runnin
 \`{"name":"risk","kind":"score","instructions":"Does this click send a message?","levels":5}\`,
 \`{"name":"target","kind":"choice","instructions":"Which control matches?","options":["Save","Cancel"]}\`
 or \`{"name":"is_done","kind":"predicate","instructions":"Is the form submitted?"}\`.
-Ask about the current screen; it never acts.
+Ask about the current screen; it never acts. With the bundled runtime, an optional
+\`decider\` argument overrides the decision backend for that call (for example
+\`local\` or \`structured:dsh:<model>\` when the dsh LLM bridge is configured).
 
 ## Offline behaviour
 

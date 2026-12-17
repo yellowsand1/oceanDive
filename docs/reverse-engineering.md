@@ -267,8 +267,9 @@ provider 覆盖使用。`captureBackend`、`maxTurns`、`maxSeconds`、`maxToken
     时 `DshProvider` 抛出清晰的 `ProviderError`。
   - per-call decider：`call_with_reset` 在 `decide` op 中取出非空 `decider`，用 `contextvars.ContextVar` 包装
     `freefall.server.session.get_decider`，仅在该次调用期间覆盖 `cfg.decider`，随后复位（不影响并发/后续调用）；
-  - 后台确认：shim 的确认请求仍通过同一 bridge；插件在 `run_task` 返回时保留捕获的审批上下文（去掉已结束工具
-    调用的 signal），任务完成/停止/查询发现结束时清除（见 §5.1 service 逻辑与 §7）。
+  - 后台确认：shim 的确认 payload 带有 `source`（`act` 为直接命令批次；否则 `task`）以及后台任务的 `task_id`；
+    插件按来源把 `act` 确认路由到唯一活动工具上下文、把 `task` 确认路由到该任务保留的审批上下文（去掉已结束
+    工具调用的 signal），终态（`done`/`stopped`）或任务消失时清除，前后台并发不会互借上下文。
 - **dsh `ctx.llm` 规划器桥**（`src/llm-proxy.ts`，仅在配置了 `runtime.dshLlmProvider` 时由服务启动）：仅绑定
   `127.0.0.1:0` 的 OpenAI Chat Completions 兼容服务器，每次启动随机 256-bit bearer token。它把 Freefall
   `OpenAICompatibleProvider` 发来的 `system`/`user`/`assistant` 消息转换为 dsh `GenerateOptions`（`provider` 为配置的
@@ -286,8 +287,8 @@ provider 覆盖使用。`captureBackend`、`maxTurns`、`maxSeconds`、`maxToken
   轮询端点就绪（30 秒超时，bootstrap 超时 10 分钟），日志写入 `runtime.dir/runtime.log`，服务释放时 `stop()`。
   `setEnv()` 允许服务在启动前注入本地桥端点环境变量（确认端点 + LLM 桥 URL/token）。启动参数还包含采集/规划
   配置（`--capture-backend`、`--max-turns`、`--max-seconds`、`--max-tokens`、`--frames-per-turn`、
-  `--risk-threshold`、`--risk-timeout-ms`、`--log-sessions`）。服务还负责历史读取（`readRunHistory`）与后台
-  审批上下文的保留/清理。
+  `--risk-threshold`、`--risk-timeout-ms`、`--log-sessions`），并始终把 `runs_dir` 覆盖为 `runtime.dir/runs`。
+  服务还负责历史读取（`readRunHistory`）与后台审批上下文的保留/清理（终态 `done`/`stopped` 均清除）。
   测试可用 `OCEANDIVE_RUNTIME_FAKE_FRAME` 提供静态帧（假帧采集器会按 `max_edge` 缩放）、
   `OCEANDIVE_RUNTIME_RECORD_INPUT` 把输入事件写入文件、`OCEANDIVE_RUNTIME_TEST_INPUT_EVENTS` 合成监控事件、
   `OCEANDIVE_RUNTIME_DISABLE_INPUT_MONITOR` 关闭真实监控（仅在录制型/测试后端下可用于隔离宿主输入）。
@@ -334,7 +335,7 @@ provider 覆盖使用。`captureBackend`、`maxTurns`、`maxSeconds`、`maxToken
 - `tests/llm-proxy.test.ts`（5 项）：`LlmProxy` 把 `ctx.llm` 流式 chunk 转成 OpenAI SSE 并映射请求（system/user/assistant、
   max_tokens、temperature、usage、signal）、屏幕图像经假附件服务变为 `ImageBlock`、认证/输入/无附件/无 llm 的清晰错误、
   上游同步/流中错误映射、非视觉模型（`resolveModelInfo.inputModalities` 不含 `image`）在调用上游前返回 400；无真实网络。
-- `tests/runtime.test.ts`（15 项）：假 Python 解释器测试 `BundledRuntime` 的 venv bootstrap 与依赖戳重装、pip/venv 失败、
+- `tests/runtime.test.ts`（16 项）：假 Python 解释器测试 `BundledRuntime` 的 venv bootstrap 与依赖戳重装、pip/venv 失败、
   Python 版本不足、解释器缺失、启动超时、并发 `ensureStarted` 合并为一次启动、重启复用、默认安全参数（`--confirmations on`、
   无 `--allow-drive`）、`--allow-drive`/`--confirmations`/`--provider`/`--decider` 与采集/规划参数（含 `--capture-backend`、
   `--max-turns`、`--log-sessions` 等）透传、win32 回环 token 端点（`platform: 'win32'` + 假 TCP 服务器），以及
@@ -345,14 +346,15 @@ provider 覆盖使用。`captureBackend`、`maxTurns`、`maxSeconds`、`maxToken
 - `tests/unit.test.ts`（13 项）：配置范围/组合校验（含 `dsh:` 需要模型名与 provider、per-call 选项旁路）、
   `readRunHistory`（缺失目录返回 `enabled:false`、畸形/截断行跳过、limit 钳制 1..200、最多读取 20 个最新文件）。
 - `scripts/runtime-smoke.mjs`：用真实 vendored 运行时（`python/oceandive_runtime.py` + `requirements-runtime.txt` 依赖）
-  在静态帧 + 录制输入后端上跑 51 项检查：`observe` 元数据/JPEG、陈旧端点覆盖、`set_mode`、drive 下 `act` 的规划/闸门/
+  在静态帧 + 录制输入后端上跑 53 项检查：`observe` 元数据/JPEG、陈旧端点覆盖、`set_mode`、drive 下 `act` 的规划/闸门/
   录制事件、多行与 Unicode 输入、`decide`（local）、`run_task` 即时命令与 `tasks`/`task_status`/`stop`、模式校验、
   confirmations 开启时的拒绝（`(not confirmed)`）与无确认桥时的 fail-closed、未授权 `drive` 的拒绝、合成 Esc 两次急停与
   下一次调用复位、合成用户输入打断、确认桥批准/拒绝（真实 Python 客户端 ↔ 假确认服务器）、无输入监控时拒绝真实
   drive、采集/规划参数（`max-edge` 缩放后的 JPEG SOF 尺寸、`--max-turns`、`--capture-backend`、`--log-sessions` 写入
   `runs/*.jsonl` 等）生效、`dsh:<model>` 规划器经假 OpenAI SSE 服务器（校验 bearer token、model、任务文本与
   data URL 屏幕图像到达桥并启动任务）、`structured:dsh:<model>` 与 per-call `decider` 覆盖经同一座桥回答 predicate
-  问题、app-only 的 live `open`/`copy` 返回 `needs the Freefall app client`、缺失/未知 op 与畸形 JSON 的错误应答、
+  问题、app-only 的 live `open`/`copy` 返回 `needs the Freefall app client` 且 `#N` 被拒绝为 `invalid command batch`、
+  缺失/未知 op 与畸形 JSON 的错误应答、
   坏帧/缺依赖/缺 `--socket` 的启动退出码，以及停止后清理控制端点。脚本在 POSIX 使用 unix socket，在 Windows 使用
   endpoint JSON + token 回环 TCP（CI 在 Ubuntu、macOS、Windows 上运行）；录制型场景关闭真实输入监控，避免宿主输入干扰测试。
 
@@ -464,7 +466,7 @@ explicit app-client errors rather than faking success, and `docs/gaps.md` record
 verifies the vendored source matches the pinned upstream commit and runs the bundled runtime inside dsh both with a
 preinstalled interpreter and with the plugin-managed bootstrap; a separate macOS/Windows integration job boots real dsh
 profiles with a fake `LlmAdapter` and exercises the planner bridge, structured decider and history. The test suite now
-runs 7 files / 88 tests and the runtime smoke 51 checks. The release workflow runs the smoke test and verifies runtime
+runs 7 files / 89 tests and the runtime smoke 53 checks. The release workflow runs the smoke test and verifies runtime
 files in the tarball before publishing. Real ScreenCaptureKit capture was verified on macOS, while real OS input
 injection was not exercised and no real DeepSeek API call was made (no key). Windows dsh integration is configured in CI;
 real Windows MSS capture/input injection and a live external Freefall brain/app were not exercised, and dsh 0.3.0-rc.2

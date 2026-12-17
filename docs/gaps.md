@@ -43,9 +43,11 @@ structured decider 可经 dsh `ctx.llm` 路由、会话遥测读取、差分 ora
     （`(not confirmed)`）；
   - `oceandive_act` 内多行与 `oceandive_point` 的确认同步可用；`runtime.confirmations: false` 时仍遵循
     Freefall 的关闭确认规则（quit/close 仍会询问并可通过桥批准/拒绝）。
-  - 后台 `run_task`：工具返回时插件保留捕获的 agent 上下文（去掉已结束工具调用的 signal），任务完成、
-    停止或查询到任务已结束时清除；若 dsh 此时仍有打开的轮次/应答器，后续确认仍可经 bridge 请求审批。
-    已知边界：若 dsh 轮次已关闭或没有 answerer（例如测试环境），审批返回 unavailable 并 fail-closed。
+  - 后台 `run_task`：shim 在确认 payload 中标记 `source`（`act`/`task`）与后台 `task_id`，插件按来源路由到唯一
+    活动工具上下文或该任务保留的 agent 上下文（去掉已结束工具调用的 signal），避免前后台并发时互借上下文；
+    任务进入终态（`done` 或 `stopped`）、停止、observe/tasks/task_status 发现终态或任务消失时清除。若 dsh 仍有
+    打开的轮次/应答器，后续确认仍可经 bridge 请求审批。已知边界：dsh 轮次关闭或没有 answerer（例如测试环境）
+    时审批返回 unavailable 并 fail-closed。
 - [x] **采集/显示参数暴露**：`runtime.{display, excludeBundleIds, fps, maxEdge, jpegQuality}` 透传到 Freefall
   `load_config` 覆盖项，并经由 shim 参数、假帧缩放与运行时冒烟测试验证。
 
@@ -69,30 +71,33 @@ structured decider 可经 dsh `ctx.llm` 路由、会话遥测读取、差分 ora
   - 真实 dsh profile 集成：`tests/dsh/probe-bundled.mjs` 注册假 `LlmAdapter`（声明 text+image 输入），
     通过真实 dsh `ctx.llm` 服务验证规划器提示 + 屏幕图像 + per-call `structured:dsh` decider + history。
   - 测试：`tests/llm-proxy.test.ts`（5 项：流式转换与请求映射、图像附件、认证/输入/服务不可用、上游错误、
-    非视觉模型 400）、`tests/runtime.test.ts`（15 项，含 service 启动桥并把端点交给子进程）、`tests/unit.test.ts` 配置校验、
-    `scripts/runtime-smoke.mjs`（51 项，含真实 shim 的 `dsh:<model>` 规划器经假 OpenAI SSE 服务器完成
+    非视觉模型 400）、`tests/runtime.test.ts`（16 项，含 service 启动桥并把端点交给子进程）、`tests/unit.test.ts` 配置校验、
+    `scripts/runtime-smoke.mjs`（53 项，含真实 shim 的 `dsh:<model>` 规划器经假 OpenAI SSE 服务器完成
     `run_task` 并验证 model/token/任务文本/屏幕图像都到达桥，以及 `structured:dsh:<model>` 与 per-call decider
     覆盖经同一座桥回答 predicate 问题）。
   - 边界：桥提供 Freefall 的 `dsh:<model>` provider；规划器默认使用它，`structured:dsh:<model>` 决策器需显式配置，
     原生的 Freefall 决策后端（`openai:...`/`jev`/`local` 等）不经过它；需要真实 dsh profile 中已注册该 provider
     route；真实模型 API 调用仍未测试（没有在 CI 中使用密钥）。
 - [x] **规划参数与遥测配置**：`runtime.{captureBackend, maxTurns, maxSeconds, maxTokens, framesPerTurn,
-  riskThreshold, riskTimeoutMs, logSessions}` 透传到 Freefall `load_config` 覆盖项与采集后端选择；冒烟测试验证
-  CLI 参数、640×400 缩放 JPEG、`runs/*.jsonl` 写入与 `captureBackend` 选择。
+  riskThreshold, riskTimeoutMs, logSessions}` 透传到 Freefall `load_config` 覆盖项与采集后端选择；shim 固定
+  `runs_dir` 到 `runtime.dir/runs`；冒烟测试验证 CLI 参数、640×400 缩放 JPEG、`runs/*.jsonl` 写入（含覆盖
+  `FREEFALL_RUNS_DIR` 的检查）与 `captureBackend` 选择。
 - [x] **会话历史读取**：`src/history.ts` + 第 12 个工具 `oceandive_history`（`limit` 1–200，默认 50）。开启
   `runtime.logSessions: true` 后读取内置运行时 `runtime.dir/runs/*.jsonl` 最近事件；跳过畸形/截断行，最多读
   20 个最新文件，只返回带字符串 `type` 的对象；未开启或目录不存在返回 `enabled: false`；外部 brain 返回清晰错误。
-- [x] **长任务等待**：`oceandive_task_status` 新增可选 `wait_ms`（0–30000），在 service 层按短间隔轮询直到完成或
-  超时，可被 abort signal 取消。
+- [x] **长任务等待**：`oceandive_task_status` 新增可选 `wait_ms`（0–30000），在 service 层按短间隔轮询直到终态
+  （`done` 或 `stopped`）或超时，可被 abort signal 取消。
 - [x] **模型错误提示与配置校验**：Freefall `No key for ...` 错误映射为可操作提示（`runtime.provider:
   deepseek:deepseek-flash` + `DEEPSEEK_API_KEY`，或 `runtime.provider: dsh:<model>` + `runtime.dshLlmProvider`）；
-  `dsh:` 无模型名、`provider: dsh:<model>` 缺 `dshLlmProvider` 等非法配置在加载时拒绝。
+  `dsh:` 无模型名、`provider: dsh:<model>` 缺 `dshLlmProvider`、`decider: structured:dsh:<model>` 缺 `dshLlmProvider`
+  等非法配置在加载时拒绝。
 - [x] **测试**：`tests/confirm.test.ts`（4 项：端点命名、unix 批准/拒绝/畸形/非法输入、handler 异常 fail-closed、
-  win32 token）、`tests/runtime.test.ts`（15 项，含 approval 服务假实现、后台 `run_task` 上下文保留与 stop 清理、
-  dsh LLM 桥 env 注入与 fail-closed 路径）、`tests/llm-proxy.test.ts`（5 项）、`tests/unit.test.ts`（新增 history
-  读取器测试：缺失目录、畸形/截断行、limit 钳制）、`scripts/runtime-smoke.mjs`（51 项，含急停、用户打断、确认桥
-  批准/拒绝、无监控拒绝 drive、采集/规划参数、dsh 规划器/structured decider/per-call 覆盖、history JSONL 与
-  app-only `open`/`copy` 明确报错）。`pnpm test` 共 7 个文件 / 88 项。
+  win32 token）、`tests/runtime.test.ts`（16 项，含 approval 服务假实现、按 source/task_id 路由的后台 `run_task`
+  上下文与终态清理、dsh LLM 桥 env 注入与 fail-closed 路径）、`tests/llm-proxy.test.ts`（5 项）、`tests/unit.test.ts`
+  （新增 history 读取器测试：缺失目录、畸形/截断行、limit 钳制；`structured:dsh` 配置校验）、
+  `scripts/runtime-smoke.mjs`（53 项，含急停、用户打断、确认桥批准/拒绝与 `source: act` 元数据、无监控拒绝 drive、
+  采集/规划参数、dsh 规划器/structured decider/per-call 覆盖、history JSONL（含 `FREEFALL_RUNS_DIR` 覆盖检查）与
+  app-only `open`/`copy`/`#N` 明确报错）。`pnpm test` 共 7 个文件 / 89 项。
 
 ## 仍缺的功能（按优先级）
 
@@ -144,7 +149,7 @@ structured decider 可经 dsh `ctx.llm` 路由、会话遥测读取、差分 ora
 - [ ] **background 模式**：本地 `Session` 只能提供 dry-run/drive/guide；background 通过应用侧的辅助功能与
   私有捕获执行，设置该模式会报 `mode unavailable on this client`（已有测试锁定该明确错误）。
 - [ ] **无障碍元素 `#N`**：`press #N`、`type #N "..."`、`focus #N`、`point #N` 需要应用客户端在每一轮提供
-  element table；本地运行时直接拒绝（`element commands need a client with an element table`）。离线
+  element table；本地运行时直接拒绝（本地 `Session.raw` 返回 `invalid command batch`；执行器层为 `element commands need a client with an element table`），已有冒烟测试锁定。离线
   `oceandive_check` 也无法解析 `#N`。
 - [ ] **指针通道 `oceandive_point`**：本地 `Session.pointer()` 仅在 `private_capture`（远程客户端只捕获单个目标
   应用）时返回指针后端；内置运行时没有指针通道，`point` 行在本地无可用后端。工具本身存在且协议可转义，但
@@ -164,20 +169,22 @@ structured decider 可经 dsh `ctx.llm` 路由、会话遥测读取、差分 ora
 
 ### P2 — 确认与长任务语义
 
-- [~] **`run_task` 后台确认**：服务层现在保留 `run_task` 捕获的 approval 上下文（去掉已结束工具调用 signal），
-  任务完成、stop 或 observe/tasks 发现任务已结束时清除；若 dsh 轮次仍打开，后台后续确认可继续请求 approval。
-  仍是尽力而为：dsh 轮次关闭/无 answerer 时 fail-closed；尚未实现持久化审批队列或“任务因待确认暂停”的状态
-  回传给模型/用户。
-- [~] **后台任务等待/事件流**：`oceandive_task_status` 支持 `wait_ms` 轮询等待完成（可取消）；仍没有把任务
-  进度、确认请求、中断事件主动推给 dsh 会话的 push/订阅机制。
+- [~] **`run_task` 后台确认**：服务层保留 `run_task` 捕获的 approval 上下文（去掉已结束工具调用 signal）；shim 在确认
+  请求中标记 `source: act|task` 与后台 `task_id`，插件按来源路由，避免前后台并发时借用错误上下文。任务进入终态
+  （`done` 或 `stopped`）、stop、observe/tasks/task_status 发现终态或任务消失时清除；若 dsh 轮次仍打开，后台后续
+  确认可继续请求 approval。仍是尽力而为：dsh 轮次关闭/无 answerer 时 fail-closed；尚未实现持久化审批队列或
+  “任务因待确认暂停”的状态回传给模型/用户。
+- [~] **后台任务等待/事件流**：`oceandive_task_status` 支持 `wait_ms` 轮询等待终态（`done` 或 `stopped`，可取消）；
+  仍没有把任务进度、确认请求、中断事件主动推给 dsh 会话的 push/订阅机制。
 - [ ] **取消语义**：`oceandive_stop` 与 `exec.signal` 取消控制连接/任务；没有把急停（Esc 两次）与 `stop` 的
   状态统一暴露给模型（急停后下一次调用会复位）。
 
 ### P2 — 可观测性、历史与配置完整性
 
 - [~] **历史/审计/回放**：新增 `runtime.logSessions` 与 `oceandive_history`，可读取内置运行时
-  `runtime.dir/runs/*.jsonl` 的最近 Freefall 会话遥测事件（跳过畸形行、限制文件数与条数、仅本地目录）；外部
-  brain 有自己目录并返回清晰错误。仍是读取最近事件，不是按会话回放/过滤/审计 UI，也没有指标或追踪。
+  `runtime.dir/runs/*.jsonl` 的最近 Freefall 会话遥测事件（跳过畸形行、限制文件数与条数、仅本地目录；bundled shim
+  强制 `runs_dir` 指向 `runtime.dir/runs`，不受用户 `runs_dir`/`FREEFALL_RUNS_DIR` 影响）；外部 brain 有自己目录并
+  返回清晰错误。仍是读取最近事件，不是按会话回放/过滤/审计 UI，也没有指标或追踪。
 - [~] **Freefall 配置暴露**：新增 `captureBackend`、`maxTurns`、`maxSeconds`、`maxTokens`、`framesPerTurn`、
   `riskThreshold`、`riskTimeoutMs`、`logSessions`。仍需通过 Freefall 配置文件或 `FREEFALL_*` 设置的有：
   `private_capture`、`pointer`、`stt`/`tts`、Live provider、`keys`/`base_urls`、`data_dir`/`runs_dir`、音频设备等；

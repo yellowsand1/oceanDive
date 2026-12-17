@@ -312,6 +312,17 @@ export function resolveConfig(config: OceanDiveConfig = {}): ResolvedOceanDiveCo
       throw new RangeError('oceanDive config "runtime.provider" with the dsh: vendor requires "runtime.dshLlmProvider"')
     }
   }
+  if (typeof rawRuntime.decider === 'string') {
+    const decider = rawRuntime.decider.trim()
+    if (decider.startsWith('structured:dsh:')) {
+      if (decider === 'structured:dsh:') {
+        throw new RangeError('oceanDive config "runtime.decider" must name a model after "structured:dsh:", e.g. "structured:dsh:deepseek-flash"')
+      }
+      if (runtimeDshLlmProvider === undefined) {
+        throw new RangeError('oceanDive config "runtime.decider" with structured:dsh requires "runtime.dshLlmProvider"')
+      }
+    }
+  }
   const runtimeCaptureBackend = rawRuntime.captureBackend
   if (runtimeCaptureBackend !== undefined && !(CAPTURE_BACKENDS as readonly string[]).includes(runtimeCaptureBackend)) {
     throw new RangeError(`oceanDive config "runtime.captureBackend" must be one of ${CAPTURE_BACKENDS.join(', ')}`)
@@ -365,8 +376,8 @@ export function resolveConfig(config: OceanDiveConfig = {}): ResolvedOceanDiveCo
       bootstrap: runtimeBootstrap,
       allowDrive: runtimeAllowDrive,
       confirmations: runtimeConfirmations,
-      ...(rawRuntime.provider === undefined ? {} : { provider: rawRuntime.provider }),
-      ...(rawRuntime.decider === undefined ? {} : { decider: rawRuntime.decider }),
+      ...(rawRuntime.provider === undefined ? {} : { provider: rawRuntime.provider.trim() }),
+      ...(rawRuntime.decider === undefined ? {} : { decider: rawRuntime.decider.trim() }),
       ...(runtimeDshLlmProvider === undefined ? {} : { dshLlmProvider: runtimeDshLlmProvider }),
       ...(runtimeDisplay === undefined ? {} : { display: runtimeDisplay }),
       excludeBundleIds: [...runtimeExcludeBundleIds],

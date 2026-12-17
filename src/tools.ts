@@ -541,7 +541,7 @@ export function createOceanDiveTools(host: OceanDiveToolsHost): ToolDefinition[]
     description:
       'Start a Freefall task from natural language for Freefall\'s planner to carry out in the connected app, and return the new task '
       + 'immediately (task_id, state, notes, origin). The task runs in `mode` when given, else in the app\'s current mode '
-      + '(background by default; dry-run without the app). Drive needs explicit app consent in the app; guide never acts. '
+      + '(the bundled runtime starts in dry-run). Drive needs runtime.allowDrive in the bundled runtime or consent in the app; guide never acts. '
       + 'Follow progress with oceandive_task_status and oceandive_observe. `provider` and `decider` optionally override the brain\'s '
       + 'planner model or decision backend for this task (vendor:model strings such as "openrouter:anthropic/claude-haiku-5.5").',
     parameters: {
@@ -575,7 +575,7 @@ export function createOceanDiveTools(host: OceanDiveToolsHost): ToolDefinition[]
   const taskStatus = defineTool({
     name: 'oceandive_task_status',
     description: 'Look up one Freefall task by numeric id: title, state (active, queued, done or stopped), notes and origin (user or model). '
-      + 'With `wait_ms`, poll until the task is done (or the wait ends) and return the latest state instead of requiring repeated calls.',
+      + 'With `wait_ms`, poll until the task is done or stopped (or the wait ends) and return the latest state instead of requiring repeated calls.',
     parameters: {
       task_id: { type: 'integer', required: true, description: 'The numeric task id returned by oceandive_run_task or oceandive_tasks.' },
       wait_ms: {
@@ -684,8 +684,8 @@ export function createOceanDiveTools(host: OceanDiveToolsHost): ToolDefinition[]
     name: 'oceandive_set_mode',
     description:
       'Switch Freefall\'s input mode while idle: dry-run (plan only, act on nothing), background (act inside apps without moving the pointer), '
-      + 'drive (real mouse and keyboard; needs explicit consent granted in the Freefall app) or guide (explain, point and draw; never acts). '
-      + 'Only the app can grant drive consent, and a client may not offer every mode.',
+      + 'drive (real mouse and keyboard; needs runtime.allowDrive in the bundled runtime or consent in the Freefall app) or guide '
+      + '(explain, point and draw; never acts). A client may not offer every mode.',
     parameters: {
       mode: { type: 'string', enum: OCEANDIVE_MODES_SCHEMA, required: true, description: 'The mode to select.' },
     },

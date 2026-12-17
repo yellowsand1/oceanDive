@@ -8,10 +8,10 @@ export { OceanDiveService } from './service.ts'
 export type { ObserveOptions } from './service.ts'
 
 export {
-  CHECK_PLATFORMS, Config, DEFAULT_CHECK_CONFIG, DEFAULT_TIMEOUT_MS, RUNTIME_BACKENDS, defaultRuntimeDir, resolveConfig,
+  CAPTURE_BACKENDS, CHECK_PLATFORMS, Config, DEFAULT_CHECK_CONFIG, DEFAULT_TIMEOUT_MS, RUNTIME_BACKENDS, defaultRuntimeDir, resolveConfig,
 } from './config.ts'
 export type {
-  CheckPlatform, OceanDiveCheckConfig, OceanDiveConfig, OceanDiveRuntimeConfig, ResolvedOceanDiveCheckConfig,
+  CaptureBackendChoice, CheckPlatform, OceanDiveCheckConfig, OceanDiveConfig, OceanDiveRuntimeConfig, ResolvedOceanDiveCheckConfig,
   ResolvedOceanDiveConfig, ResolvedOceanDiveRuntimeConfig, RuntimeBackend,
 } from './config.ts'
 
