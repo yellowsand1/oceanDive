@@ -278,6 +278,7 @@ describe('BundledRuntime', () => {
       framesPerTurn: 2,
       riskThreshold: 0.75,
       riskTimeoutMs: 1200,
+      riskCheck: 'off', riskFastPath: false, ringSize: 16, changeThreshold: 4.5, heartbeatS: 5,
       logSessions: true,
       env: runtimeEnv(work),
     })
@@ -299,6 +300,11 @@ describe('BundledRuntime', () => {
     expect(startup).toContain('--frames-per-turn 2')
     expect(startup).toContain('--risk-threshold 0.75')
     expect(startup).toContain('--risk-timeout-ms 1200')
+    expect(startup).toContain('--risk-check off')
+    expect(startup).toContain('--risk-fast-path off')
+    expect(startup).toContain('--ring-size 16')
+    expect(startup).toContain('--change-threshold 4.5')
+    expect(startup).toContain('--heartbeat-s 5')
     expect(startup).toContain('--log-sessions on')
     await runtime.stop()
   })

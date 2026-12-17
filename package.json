@@ -56,7 +56,9 @@
     "test:watch": "vitest",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "oracle": "python3 scripts/oracle.py",
-    "test:runtime": "node scripts/runtime-smoke.mjs"
+    "test:runtime": "node scripts/runtime-smoke.mjs",
+    "test:real-llm": "node scripts/real-llm-smoke.mjs",
+    "test:dsh-real-llm": "node scripts/dsh-real-llm-smoke.mjs"
   },
   "engines": {
     "node": "^22.19.0 || >=24.0.0",

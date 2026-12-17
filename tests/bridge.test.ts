@@ -146,6 +146,25 @@ describe('OceanDiveClient over a unix control socket', () => {
     expect((error as Error).message).toMatch(/connected Freefall client does not offer that mode/)
   })
 
+  it('adds actionable hints for provider and task errors', async () => {
+    const cases: [string, RegExp][] = [
+      ['HTTP 401 from api.deepseek.com: Unauthorized', /rejected the credentials/],
+      ['HTTP 429 from api.deepseek.com: rate limit exceeded', /rate-limited or quota-limited/],
+      ['HTTP 404 from api.example.com: model not found', /model provider or route was not found/],
+      ['deepseek error: invalid api key', /rejected the credentials/],
+      ['Task exceeded its time limit', /runtime\.maxSeconds/],
+      ['connection timed out while reading the response', /model provider timed out/],
+    ]
+    for (const [remote, pattern] of cases) {
+      const brain = await unixBrain(() => ({ error: remote }))
+      const client = new OceanDiveClient({ socketPath: brain.socketPath })
+      const error = await client.tasks().catch((e: unknown) => e)
+      expect(error).toBeInstanceOf(OceanDiveRemoteError)
+      expect((error as OceanDiveRemoteError).remote).toBe(remote)
+      expect((error as Error).message).toMatch(pattern)
+    }
+  })
+
   it('rejects malformed responses and mismatched shapes as protocol errors', async () => {
     const replies: unknown[] = [
       { value: { jpeg: 'AAAA' } }, // missing seq/label/mode

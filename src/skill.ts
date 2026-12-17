@@ -130,8 +130,9 @@ client. Never try to work around a mode refusal.
   own mouse or keyboard input interrupts the current run in drive mode. A real drive
   runtime refuses to start without the input monitor.
 - \`oceandive_history\` reads the bundled runtime's local runs/*.jsonl telemetry
-  (task starts, timings, run results) when the user enabled runtime.logSessions; it
-  is unavailable with an external brain.
+  (task starts, timings, run results) when the user enabled runtime.logSessions; pass
+  optional \`type\` (e.g. "run_done") or \`session\` to narrow results. It is
+  unavailable with an external brain.
 - The bundled runtime has no Freefall app client: \`background\` mode, \`#N\`
   accessibility elements, the pointer lane (\`oceandive_point\`), live \`open\`/\`copy\`
   lines and visible guide/overlay drawing are not available. Those calls return

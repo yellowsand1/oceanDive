@@ -8,10 +8,10 @@ export { OceanDiveService } from './service.ts'
 export type { ObserveOptions } from './service.ts'
 
 export {
-  CAPTURE_BACKENDS, CHECK_PLATFORMS, Config, DEFAULT_CHECK_CONFIG, DEFAULT_TIMEOUT_MS, RUNTIME_BACKENDS, defaultRuntimeDir, resolveConfig,
+  CAPTURE_BACKENDS, CHECK_PLATFORMS, Config, DEFAULT_CHECK_CONFIG, DEFAULT_TIMEOUT_MS, RISK_CHECK_MODES, RUNTIME_BACKENDS, defaultRuntimeDir, resolveConfig,
 } from './config.ts'
 export type {
-  CaptureBackendChoice, CheckPlatform, OceanDiveCheckConfig, OceanDiveConfig, OceanDiveRuntimeConfig, ResolvedOceanDiveCheckConfig,
+  CaptureBackendChoice, CheckPlatform, RiskCheckMode, OceanDiveCheckConfig, OceanDiveConfig, OceanDiveRuntimeConfig, ResolvedOceanDiveCheckConfig,
   ResolvedOceanDiveConfig, ResolvedOceanDiveRuntimeConfig, RuntimeBackend,
 } from './config.ts'
 
@@ -42,7 +42,7 @@ export { LlmProxy } from './llm-proxy.ts'
 export type { LlmProxyOptions } from './llm-proxy.ts'
 
 export { readRunHistory } from './history.ts'
-export type { HistoryResult } from './history.ts'
+export type { HistoryFilter, HistoryResult } from './history.ts'
 
 export { jpegSize } from './jpeg.ts'
 export type { JpegSize } from './jpeg.ts'

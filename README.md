@@ -36,7 +36,7 @@ One bundle row (`id: oceandive`) mounts a Cordis service `ctx.oceandive`, twelve
 | `oceandive_run_task` | yes | Starts a natural-language task for Freefall's planner (optional mode, planner `provider`, `decider` override); returns the task immediately. |
 | `oceandive_task_status` | yes | Looks up one task by numeric id: title, state, notes, origin; optional `wait_ms` polls until done (max 30s). |
 | `oceandive_tasks` | yes | Lists the brain's tasks. |
-| `oceandive_history` | bundled runtime | Reads recent Freefall session telemetry events from `runtime.dir/runs/*.jsonl` when `runtime.logSessions` is on. |
+| `oceandive_history` | bundled runtime | Reads recent Freefall session telemetry events from `runtime.dir/runs/*.jsonl` when `runtime.logSessions` is on (optional `limit`, event `type`, `session` filter). |
 | `oceandive_point` | yes | Hands one short mouse step (e.g. `Click the "Apply" button`) to Freefall's optional pointer lane (Dexter). |
 | `oceandive_stop` | yes | Cancels the current task and pending commands. |
 | `oceandive_set_mode` | yes | Switches modes while idle: `dry-run`, `drive` (bundled runtime with `runtime.allowDrive: true`, or app consent), `guide`; `background` needs the Freefall app client. |
@@ -51,7 +51,7 @@ mode needs explicit `runtime.allowDrive: true`, and confirm-required lines are r
 an approval channel is active (otherwise they fail closed). With an external brain, the Freefall app stays the client
 that captures the screen and injects input, and all tools obey the modes, confirmations and rules of the connected app.
 For an honest list of what is still missing compared with the Freefall app (Live/voice, background mode, `#N`
-elements, pointer lane, `open`/`copy`, overlays, `ctx.llm` model routing and more), see [docs/gaps.md](docs/gaps.md).
+elements, pointer lane, `open`/`copy`, overlays, native decision backends, desktop UI and more), see [docs/gaps.md](docs/gaps.md).
 
 ## Requirements
 
@@ -164,6 +164,11 @@ patch replaces the row's whole `config`, so restate any keys you keep:
 | `runtime.framesPerTurn` | unset (`1`) | Frames sent to the planner per turn (1–8). Bundled runtime only. |
 | `runtime.riskThreshold` | unset (`0.6`) | Risk score at or above which the safety gate asks (0–1). Bundled runtime only. |
 | `runtime.riskTimeoutMs` | unset (`2500`) | Safety-gate decider timeout in milliseconds (100–60000). Bundled runtime only. |
+| `runtime.riskCheck` | `mutating` | Safety-gate risk-check mode: `mutating` (normal) or `off` (skips the risk decider; deny rules still apply). Bundled runtime only. |
+| `runtime.riskFastPath` | `true` | Let ordinary named text-field actions skip the risk decider call. Bundled runtime only. |
+| `runtime.ringSize` | `8` | Number of frames kept in Freefall's frame ring (1–64). Bundled runtime only. |
+| `runtime.changeThreshold` | `1.5` | Capture change threshold: mean absolute pixel difference (0–255) that keeps a new frame. Bundled runtime only. |
+| `runtime.heartbeatS` | `2` | Keep a frame at least this often even when unchanged, in seconds (0.1–60). Bundled runtime only. |
 | `runtime.logSessions` | `false` | Write Freefall session telemetry JSONL (timings/events; typed text can appear) under `runtime.dir/runs`, readable by `oceandive_history`. Bundled runtime only. |
 | `check.confirmations` | `true` | Offline check: whether risky actions would ask for confirmation. |
 | `check.threshold` | `0.6` | Offline check: risk score (0–1) at or above which an action asks. |
@@ -323,7 +328,10 @@ reason) and `oceandive_instant` never produces them.
   including recorded pointer/keyboard events, tasks, the real dsh `ctx.llm` service with a fake adapter (planner prompt
   and screen image crossing the loopback bridge), a per-call `structured:dsh` decider override and `oceandive_history`
   reading the runtime's telemetry JSONL. The default managed-venv bootstrap was run once with a real Python 3.11 here
-  (pip install into `runtime.dir/venv`).
+  (pip install into `runtime.dir/venv`). The opt-in real-model smokes were also run once locally with a DeepSeek key
+  from the launch environment (never printed): direct Freefall `structured:deepseek:deepseek-flash` + planner, and the
+  full real dsh web profile → plugin loopback bridge → dsh `ctx.llm` route `deepseek-official/deepseek-flash`; CI does
+  not run them because they need a key.
 - **dsh 0.3.0-rc.2**: the APIs this plugin uses (`defineTool`, `ToolDefinition.output`, `validateJsonSchemaValue` is
   used only in tests, `SkillRegistration`, `AttachmentStore.saveImage`, Cordis `Service`/`Context`) were checked
   against the 0.3.0-rc.2 source tree, but that release was not booted here.
@@ -336,7 +344,8 @@ reason) and `oceandive_instant` never produces them.
   OpenAI-compatible bridge; supervisor unit tests cover managed-venv bootstrap and failures, requirements stamp
   invalidation, startup timeout, concurrent startup, the win32 loopback-token endpoint, confirmation bridge
   fail-closed paths, source-aware background approval retention and terminal-state cleanup, task wait polling
-  (including stopped tasks) and history parsing. `pnpm test` currently runs 7 files / 89 tests; `scripts/runtime-smoke.mjs` runs 53 checks. CI runs the runtime smoke on Ubuntu, macOS and Windows. Real ScreenCaptureKit capture through the
+  (including stopped tasks), history filtering and provider error hints. `pnpm test` currently runs 7 files / 90 tests;
+  `scripts/runtime-smoke.mjs` runs 54 checks. CI runs the runtime smoke on Ubuntu, macOS and Windows. Real ScreenCaptureKit capture through the
   bundled runtime was verified on macOS; real OS input injection through Quartz/Win32 was not exercised by automated
   tests (events were recorded instead).
 - **External brain**: the control protocol is taken from Freefall 0.2.0's `mcp/__init__.py` (`Bridge`) and
@@ -401,6 +410,16 @@ managed-venv bootstrap from scratch (`OCEANDIVE_PYTHON` must then point at a Pyt
 OCEANDIVE_PYTHON=python3 DSH_HOME=/tmp/dsh-it node scripts/dsh-integration.mjs it --bundled --bootstrap
 ```
 
+Opt-in real-model checks (skipped without credentials, never run by CI; the key is read from the launch environment
+and never printed):
+
+```sh
+# Freefall direct provider: structured decider + dry-run planner on a still frame
+OCEANDIVE_PYTHON=python3 DEEPSEEK_API_KEY=... node scripts/real-llm-smoke.mjs
+# Isolated dsh profile -> plugin loopback bridge -> dsh ctx.llm -> DeepSeek
+OCEANDIVE_PYTHON=python3 DEEPSEEK_API_KEY=... node scripts/dsh-real-llm-smoke.mjs
+```
+
 Source layout:
 
 | Path | Role |
@@ -423,6 +442,8 @@ Source layout:
 | `scripts/oracle.py` | Differential oracle generator (runs the original Python modules). |
 | `scripts/runtime-smoke.mjs` | Smoke test for the vendored runtime with a still frame and recorded input. |
 | `scripts/dsh-integration.mjs`, `tests/dsh/probe.mjs` | Real dsh integration check: boots a web profile with a fake brain socket and exercises every tool. |
+| `scripts/real-llm-smoke.mjs` | Opt-in real provider API smoke (structured decider + dry-run planner). |
+| `scripts/dsh-real-llm-smoke.mjs`, `tests/dsh/probe-real-llm.mjs` | Opt-in real dsh `ctx.llm` provider smoke in an isolated `DSH_HOME`. |
 
 ## CI and releases
 

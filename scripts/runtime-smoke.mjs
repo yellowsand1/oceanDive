@@ -482,8 +482,9 @@ try {
     '--confirmations', 'on', '--display', '0', '--exclude-bundle-id', 'com.example.Bank',
     '--fps', '2.5', '--max-edge', '640', '--jpeg-quality', '60',
     '--capture-backend', 'auto', '--max-turns', '2', '--max-seconds', '30', '--max-tokens', '256',
-    '--frames-per-turn', '2', '--risk-threshold', '0.8', '--risk-timeout-ms', '1500', '--log-sessions', 'on',
-    '--provider', 'deepseek:deepseek-flash', '--decider', 'local',
+    '--frames-per-turn', '2', '--risk-threshold', '0.8', '--risk-timeout-ms', '1500', '--risk-check', 'off',
+    '--risk-fast-path', 'off', '--ring-size', '4', '--change-threshold', '2.5', '--heartbeat-s', '1.5',
+    '--log-sessions', 'on', '--provider', 'deepseek:deepseek-flash', '--decider', 'local',
   ], { FREEFALL_RUNS_DIR: externalRunsDir })
   try {
     const tunedObserved = await call(tuned.socketPath, { op: 'observe' })
@@ -587,6 +588,10 @@ try {
   'missing runtime dependencies exit with config error code 78')
   const noSocket = await runToExit([SCRIPT])
   check(noSocket.code === 2 && noSocket.output.includes('--socket'), 'a missing --socket argument is rejected')
+  const badConfig = await runToExit([SCRIPT, '--socket', join(work, 'bad-config.sock'), '--ring-size', '0'], {
+    OCEANDIVE_RUNTIME_FAKE_FRAME: FRAME,
+  })
+  check(badConfig.code === 78 && badConfig.output.includes('ring_size'), 'invalid runtime tuning values exit with config error code 78')
 } catch (error) {
   failures.push(error instanceof Error ? error.stack ?? error.message : String(error))
   console.error(error)

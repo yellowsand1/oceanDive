@@ -104,7 +104,8 @@ describe('config', () => {
         allowDrive: true, confirmations: false, provider: 'openrouter:google/gemini-3.1-flash-lite', decider: 'local',
         display: 1, excludeBundleIds: ['com.example.Bank'], fps: 2.5, maxEdge: 1600, jpegQuality: 80,
         captureBackend: 'mss', maxTurns: 4, maxSeconds: 90, maxTokens: 512, framesPerTurn: 2,
-        riskThreshold: 0.75, riskTimeoutMs: 1200, logSessions: true,
+        riskThreshold: 0.75, riskTimeoutMs: 1200, riskCheck: 'off', riskFastPath: false,
+        ringSize: 16, changeThreshold: 4.5, heartbeatS: 5, logSessions: true,
       },
     })
     expect(resolved.runtime).toEqual({
@@ -112,7 +113,8 @@ describe('config', () => {
       allowDrive: true, confirmations: false, provider: 'openrouter:google/gemini-3.1-flash-lite', decider: 'local',
       display: 1, excludeBundleIds: ['com.example.Bank'], fps: 2.5, maxEdge: 1600, jpegQuality: 80,
       captureBackend: 'mss', maxTurns: 4, maxSeconds: 90, maxTokens: 512, framesPerTurn: 2,
-      riskThreshold: 0.75, riskTimeoutMs: 1200, logSessions: true,
+      riskThreshold: 0.75, riskTimeoutMs: 1200, riskCheck: 'off', riskFastPath: false,
+      ringSize: 16, changeThreshold: 4.5, heartbeatS: 5, logSessions: true,
     })
     expect(resolveConfig({
       runtime: { provider: 'dsh:deepseek-flash', dshLlmProvider: 'deepseek' },
@@ -182,6 +184,15 @@ describe('config', () => {
       [{ runtime: { riskThreshold: 1.2 } }, /runtime\.riskThreshold/],
       [{ runtime: { riskTimeoutMs: 50 } }, /runtime\.riskTimeoutMs/],
       [{ runtime: { riskTimeoutMs: 60001 } }, /runtime\.riskTimeoutMs/],
+      [{ runtime: { riskCheck: 'always' } }, /runtime\.riskCheck/],
+      [{ runtime: { riskFastPath: 'yes' } }, /runtime\.riskFastPath/],
+      [{ runtime: { ringSize: 0 } }, /runtime\.ringSize/],
+      [{ runtime: { ringSize: 65 } }, /runtime\.ringSize/],
+      [{ runtime: { ringSize: 1.5 } }, /runtime\.ringSize/],
+      [{ runtime: { changeThreshold: -1 } }, /runtime\.changeThreshold/],
+      [{ runtime: { changeThreshold: 256 } }, /runtime\.changeThreshold/],
+      [{ runtime: { heartbeatS: 0 } }, /runtime\.heartbeatS/],
+      [{ runtime: { heartbeatS: 61 } }, /runtime\.heartbeatS/],
       [{ runtime: { logSessions: 'yes' } }, /runtime\.logSessions/],
     ]
     for (const [config, pattern] of cases) {
@@ -289,6 +300,16 @@ describe('history reader', () => {
       })
       expect(readRunHistory(join(dir, 'runs'), 1).events).toEqual([{ t: 3, type: 'run_done', status: 'done' }])
       expect(readRunHistory(join(dir, 'runs'), 200).events).toHaveLength(3)
+      // Type and session filters narrow events/files without changing the limit semantics.
+      expect(readRunHistory(join(dir, 'runs'), 50, { type: 'task_start' }).events)
+        .toEqual([{ t: 2, type: 'task_start', task_id: 1 }])
+      expect(readRunHistory(join(dir, 'runs'), 50, { session: 'b' })).toEqual({
+        enabled: true, files: 1, events: [{ t: 3, type: 'run_done', status: 'done' }],
+      })
+      expect(readRunHistory(join(dir, 'runs'), 50, { session: 'b.jsonl' }).files).toBe(1)
+      expect(readRunHistory(join(dir, 'runs'), 50, { session: 'a', type: 'session' }).events)
+        .toEqual([{ t: 1, type: 'session', provider: 'p' }])
+      expect(readRunHistory(join(dir, 'runs'), 50, { session: 'missing' })).toEqual({ enabled: false, files: 0, events: [] })
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

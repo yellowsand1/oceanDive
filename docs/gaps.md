@@ -72,7 +72,7 @@ structured decider 可经 dsh `ctx.llm` 路由、会话遥测读取、差分 ora
     通过真实 dsh `ctx.llm` 服务验证规划器提示 + 屏幕图像 + per-call `structured:dsh` decider + history。
   - 测试：`tests/llm-proxy.test.ts`（5 项：流式转换与请求映射、图像附件、认证/输入/服务不可用、上游错误、
     非视觉模型 400）、`tests/runtime.test.ts`（16 项，含 service 启动桥并把端点交给子进程）、`tests/unit.test.ts` 配置校验、
-    `scripts/runtime-smoke.mjs`（53 项，含真实 shim 的 `dsh:<model>` 规划器经假 OpenAI SSE 服务器完成
+    `scripts/runtime-smoke.mjs`（54 项，含真实 shim 的 `dsh:<model>` 规划器经假 OpenAI SSE 服务器完成
     `run_task` 并验证 model/token/任务文本/屏幕图像都到达桥，以及 `structured:dsh:<model>` 与 per-call decider
     覆盖经同一座桥回答 predicate 问题）。
   - 边界：桥提供 Freefall 的 `dsh:<model>` provider；规划器默认使用它，`structured:dsh:<model>` 决策器需显式配置，
@@ -82,9 +82,10 @@ structured decider 可经 dsh `ctx.llm` 路由、会话遥测读取、差分 ora
   riskThreshold, riskTimeoutMs, logSessions}` 透传到 Freefall `load_config` 覆盖项与采集后端选择；shim 固定
   `runs_dir` 到 `runtime.dir/runs`；冒烟测试验证 CLI 参数、640×400 缩放 JPEG、`runs/*.jsonl` 写入（含覆盖
   `FREEFALL_RUNS_DIR` 的检查）与 `captureBackend` 选择。
-- [x] **会话历史读取**：`src/history.ts` + 第 12 个工具 `oceandive_history`（`limit` 1–200，默认 50）。开启
-  `runtime.logSessions: true` 后读取内置运行时 `runtime.dir/runs/*.jsonl` 最近事件；跳过畸形/截断行，最多读
-  20 个最新文件，只返回带字符串 `type` 的对象；未开启或目录不存在返回 `enabled: false`；外部 brain 返回清晰错误。
+- [x] **会话历史读取**：`src/history.ts` + 第 12 个工具 `oceandive_history`（`limit` 1–200，默认 50，可选事件
+  `type` 与 `session` id 过滤）。开启 `runtime.logSessions: true` 后读取内置运行时 `runtime.dir/runs/*.jsonl`
+  最近事件；跳过畸形/截断行，最多读 20 个最新文件，只返回带字符串 `type` 的对象；未开启、目录不存在或 session
+  不存在返回 `enabled: false`；外部 brain 返回清晰错误。
 - [x] **长任务等待**：`oceandive_task_status` 新增可选 `wait_ms`（0–30000），在 service 层按短间隔轮询直到终态
   （`done` 或 `stopped`）或超时，可被 abort signal 取消。
 - [x] **模型错误提示与配置校验**：Freefall `No key for ...` 错误映射为可操作提示（`runtime.provider:
@@ -92,18 +93,18 @@ structured decider 可经 dsh `ctx.llm` 路由、会话遥测读取、差分 ora
   `dsh:` 无模型名、`provider: dsh:<model>` 缺 `dshLlmProvider`、`decider: structured:dsh:<model>` 缺 `dshLlmProvider`
   等非法配置在加载时拒绝。
 - [x] **测试**：`tests/confirm.test.ts`（4 项：端点命名、unix 批准/拒绝/畸形/非法输入、handler 异常 fail-closed、
-  win32 token）、`tests/runtime.test.ts`（16 项，含 approval 服务假实现、按 source/task_id 路由的后台 `run_task`
-  上下文与终态清理、dsh LLM 桥 env 注入与 fail-closed 路径）、`tests/llm-proxy.test.ts`（5 项）、`tests/unit.test.ts`
-  （新增 history 读取器测试：缺失目录、畸形/截断行、limit 钳制；`structured:dsh` 配置校验）、
-  `scripts/runtime-smoke.mjs`（53 项，含急停、用户打断、确认桥批准/拒绝与 `source: act` 元数据、无监控拒绝 drive、
-  采集/规划参数、dsh 规划器/structured decider/per-call 覆盖、history JSONL（含 `FREEFALL_RUNS_DIR` 覆盖检查）与
-  app-only `open`/`copy`/`#N` 明确报错）。`pnpm test` 共 7 个文件 / 89 项。
+  win32 token、source/task_id 解析）、`tests/runtime.test.ts`（16 项，含 approval 服务假实现、按 source/task_id
+  路由的后台 `run_task` 上下文与终态清理、dsh LLM 桥 env 注入与 fail-closed 路径）、`tests/llm-proxy.test.ts`（5 项）、
+  `tests/unit.test.ts`（history 读取器测试：缺失目录、畸形/截断行、limit 钳制、`type`/`session` 过滤；配置校验）、
+  `scripts/runtime-smoke.mjs`（54 项，含急停、用户打断、确认桥批准/拒绝与 `source: act` 元数据、无监控拒绝 drive、
+  采集/规划/风险参数、dsh 规划器/structured decider/per-call 覆盖、history JSONL（含 `FREEFALL_RUNS_DIR` 覆盖检查）、
+  app-only `open`/`copy`/`#N` 明确报错与非法调参退出码 78）。`pnpm test` 共 7 个文件 / 90 项。
 
 ## 仍缺的功能（按优先级）
 
 ### P1 — 模型来源：把 dsh / DeepSeek 接进 Freefall 的规划与决策
 
-- [~] **Freefall 直接使用 DeepSeek（已有路径，未做真实网络验证）**：
+- [x] **Freefall 直接使用 DeepSeek（可选真实冒烟已在本机通过，CI 不调用真实网络）**：
   Freefall 0.2.0 自带 `deepseek` provider（默认模型 `deepseek:deepseek-flash`，读取 `DEEPSEEK_API_KEY`，base URL
   `https://api.deepseek.com`）。可配置：
   ```yaml
@@ -112,7 +113,8 @@ structured decider 可经 dsh `ctx.llm` 路由、会话遥测读取、差分 ora
     decider: local
   ```
   并在 dsh 进程环境中提供 `DEEPSEEK_API_KEY`（或使用 Freefall 自己的 `~/.config/freefall/config.toml` /
-  `FREEFALL_*` 配置；插件不读取 `~/.dsh/.credentials.yaml`）。CI 只验证配置透传与启动行，不调用真实模型。
+  `FREEFALL_*` 配置；插件不读取 `~/.dsh/.credentials.yaml`）。CI 只验证配置透传与启动行，不调用真实模型；
+  可选真实冒烟 `scripts/real-llm-smoke.mjs` 已在本机用启动环境 key 跑通 structured decider 与规划器。
   若希望复用 dsh profile 内配置的 DeepSeek 提供方，用上面的 `dsh:<model>` + `runtime.dshLlmProvider` 路径。
 - [x] **使用 dsh `ctx.llm` 作为规划器模型来源（以及可选的 structured decider）**：见上节，
   `runtime.provider: dsh:<model>` + `runtime.dshLlmProvider` 已实现并通过假 `ctx.llm` / 假 OpenAI 桥测试；
@@ -121,12 +123,17 @@ structured decider 可经 dsh `ctx.llm` 路由、会话遥测读取、差分 ora
     `structured:dsh:<model>` 路径可用（需显式配置且需要模型输出合法 JSON）；原生的 decisions API 后端
     （OpenAI Decisions、Jev、Nemotron）仍独立。保持本地 `local` 启发式兜底是安全默认，未验证模型 decider 在
     安全闸门上的可靠性与延迟。
-  - [x] **真实 dsh profile 中的 `ctx.llm` 路由联调（假适配器）**：CI 的 package 与 integration job 在真实
-    dsh web profile 中加载插件探针，通过 dsh 的 `ctx.llm` 服务注册假 `LlmAdapter`，验证规划器提示、屏幕图像、
-    per-call structured decider 与 history 全链路；仍未调用真实 DeepSeek（需要密钥）。
+  - [x] **真实 dsh profile 中的 `ctx.llm` 路由联调**：CI 的 package 与 integration job 在真实 dsh web profile 中
+    加载插件探针，通过 dsh 的 `ctx.llm` 服务注册假 `LlmAdapter`，验证规划器提示、屏幕图像、per-call structured
+    decider 与 history 全链路；另有可选的真实 DeepSeek 冒烟（见上），已在本机隔离 `DSH_HOME` 中调用真实
+    `deepseek-official/deepseek-flash` 完成 decider 与规划器全链路并通过，CI 不运行（需要密钥）。
   - [x] **非视觉规划模型保护**：请求含图像时桥会查询 `llm.resolveModelInfo`，模型 `inputModalities` 不含
     `image` 时在调用上游前返回清晰 400；模型信息不可得时保持兼容并交给适配器处理。
-- [ ] **真实模型 API 的可选端到端冒烟**：仍需要显式 opt-in + 密钥的测试；无网络/无密钥时已有清晰错误提示。
+- [x] **真实模型 API 的可选端到端冒烟**：新增 `scripts/real-llm-smoke.mjs`（Freefall 直连 provider 的 structured decider + dry-run 规划器）与
+  `scripts/dsh-real-llm-smoke.mjs` + `tests/dsh/probe-real-llm.mjs`（隔离 `DSH_HOME` 中的真实 dsh web profile → 插件回环桥 →
+  dsh `ctx.llm` 路由 → 真实模型）。无密钥时清晰跳过（`OCEANDIVE_REAL_LLM_REQUIRE=1` 强制失败），永不打印密钥、不读写
+  `~/.dsh`。两项均已在本机用启动环境中的 DeepSeek key 手动跑通（`deepseek:deepseek-flash` 与
+  `deepseek-official/deepseek-flash`，2026-12-17）；CI 仍不运行真实密钥测试。
 - [x] **按工具调用覆盖 decider**：`oceandive_decide` 支持可选 `decider`（内置运行时；外部 brain 明确报错），
   已在 shim 冒烟与真实 dsh profile 集成中验证 `structured:dsh:<model>` per-call 覆盖。规划器 `provider`/`decider`
   仍由 `runtime.*` 配置或 Freefall 自身 run_task 参数控制。
@@ -184,15 +191,17 @@ structured decider 可经 dsh `ctx.llm` 路由、会话遥测读取、差分 ora
 - [~] **历史/审计/回放**：新增 `runtime.logSessions` 与 `oceandive_history`，可读取内置运行时
   `runtime.dir/runs/*.jsonl` 的最近 Freefall 会话遥测事件（跳过畸形行、限制文件数与条数、仅本地目录；bundled shim
   强制 `runs_dir` 指向 `runtime.dir/runs`，不受用户 `runs_dir`/`FREEFALL_RUNS_DIR` 影响）；外部 brain 有自己目录并
-  返回清晰错误。仍是读取最近事件，不是按会话回放/过滤/审计 UI，也没有指标或追踪。
+  返回清晰错误。支持按事件 `type` 与 `session` 过滤；仍不是完整会话回放/审计 UI，也没有指标或追踪。
 - [~] **Freefall 配置暴露**：新增 `captureBackend`、`maxTurns`、`maxSeconds`、`maxTokens`、`framesPerTurn`、
-  `riskThreshold`、`riskTimeoutMs`、`logSessions`。仍需通过 Freefall 配置文件或 `FREEFALL_*` 设置的有：
-  `private_capture`、`pointer`、`stt`/`tts`、Live provider、`keys`/`base_urls`、`data_dir`/`runs_dir`、音频设备等；
-  外部 brain 模式不会读取插件里的采集参数。
+  `riskThreshold`、`riskTimeoutMs`、`riskCheck`、`riskFastPath`、`ringSize`、`changeThreshold`、`heartbeatS`、
+  `logSessions`（`runs_dir` 固定为 `runtime.dir/runs`）。仍需通过 Freefall 配置文件或 `FREEFALL_*` 设置的有：
+  `private_capture`、`pointer`、`stt`/`tts`、Live provider、`keys`/`base_urls`、`data_dir`、音频设备等；
+  外部 brain 模式不会读取插件里的采集/规划参数。
 - [ ] **更丰富的观察结果**：`oceandive_observe` 只返回最新帧（JPEG + 尺寸/seq/label/mode/tasks），没有指针位置、
   窗口/应用列表、显示器几何、帧历史（FrameRing）或当前 element table。
-- [~] **可配置的运行诊断**：`OCEANDIVE_RUNTIME` 错误覆盖 bootstrap/启动失败；模型缺 key 错误有可操作提示；
-  限流/超时分类与任务重试策略仍较弱，未提供结构化错误码映射。
+- [~] **可配置的运行诊断**：`OCEANDIVE_RUNTIME` 错误覆盖 bootstrap/启动失败；模型缺 key、认证失败（401/403）、
+  限流/配额（429）、路由/模型不存在（404）、提供方超时与任务超时都有可操作提示；仍没有自动重试策略和结构化
+  错误码映射。
 
 ### P2 — 外部 brain、跨平台与发布
 
@@ -201,7 +210,8 @@ structured decider 可经 dsh `ctx.llm` 路由、会话遥测读取、差分 ora
 - [ ] **外部 brain 的 Live/WS**：插件只走控制通道，不代理 WebSocket 会话，也不支持 `live.start/stop`。
 - [~] **平台验证**：CI 运行时冒烟覆盖 Ubuntu/macOS/Windows，新增 `integration` job 在 macOS 与 Windows 上执行
   真实 dsh profile 安装 + 内置运行时集成（含 `ctx.llm` 桥、structured decider、history；Windows 用 `dsh.cmd`）；
-  真实 Windows 主机上的 dsh 插件交互与真实 MSS 捕获/输入注入仍未人工验收；dsh 0.3.0-rc.2 仅做源码级对照；
+  CI 已在 Windows runner 上启动真实 dsh profile 插件集成（`dsh.cmd`）；真实 Windows 主机上的 MSS 捕获与 Win32
+  输入注入仍未人工验收；dsh 0.3.0-rc.2 仅做源码级对照；
   Linux 的输入监控与真实输入不可用。
 - [ ] **npm 发布**：npm 拒绝新建包名 `oceanDive`（大小写混合），目前只发布 GitHub Release tarball，未自动化 npm。
 
@@ -212,8 +222,7 @@ structured decider 可经 dsh `ctx.llm` 路由、会话遥测读取、差分 ora
   （假 `approval` 服务）都有覆盖。
 - [ ] 没有在真实 dsh 会话里由真人/真实 answerer 触发一次交互式 approval 的端到端测试（当前 approval 是测试用假实现）。
 - [ ] 没有真实 ScreenCaptureKit 的 CI 测试（仅本机手动验证过一次）；Windows 真实捕获/输入无自动化。
-- [ ] 没有真实 LLM / realtime 模型 API 的 CI 测试（需密钥；可做成显式 opt-in）；已有真实 dsh profile +
-  假 `LlmAdapter` 的全链路集成测试。
+- [ ] 没有在 CI 中运行真实 LLM / realtime 模型 API 测试（需密钥；已提供显式 opt-in 脚本并本机实测通过）。
 - [ ] 没有真实外部 Freefall 应用、Live 音频设备、性能/长时间稳定性（soak）测试。
 - [ ] 应用客户端专属能力（background、`#N`、pointer、open/copy、guide 覆盖层、私有捕获）在本地运行时无法执行；
   已有测试确保它们以明确错误 fail-closed，而不是静默假装成功。

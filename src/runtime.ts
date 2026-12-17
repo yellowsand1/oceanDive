@@ -108,6 +108,16 @@ export interface BundledRuntimeOptions {
   riskThreshold?: number
   /** Safety-gate decider timeout in milliseconds. */
   riskTimeoutMs?: number
+  /** Safety-gate risk-check mode (`mutating` or `off`). */
+  riskCheck?: string
+  /** Let ordinary named text-field actions skip the risk decider call. */
+  riskFastPath?: boolean
+  /** Number of frames kept in Freefall's frame ring. */
+  ringSize?: number
+  /** Mean absolute pixel difference that keeps a new frame. */
+  changeThreshold?: number
+  /** Keep a frame at least this often even when unchanged, in seconds. */
+  heartbeatS?: number
   /** Write Freefall session telemetry JSONL under the runtime directory. */
   logSessions?: boolean
   /** Platform override for tests; defaults to process.platform. */
@@ -326,6 +336,11 @@ export class BundledRuntime {
     if (this.options.framesPerTurn !== undefined) args.push('--frames-per-turn', String(this.options.framesPerTurn))
     if (this.options.riskThreshold !== undefined) args.push('--risk-threshold', String(this.options.riskThreshold))
     if (this.options.riskTimeoutMs !== undefined) args.push('--risk-timeout-ms', String(this.options.riskTimeoutMs))
+    if (this.options.riskCheck !== undefined) args.push('--risk-check', this.options.riskCheck)
+    if (this.options.riskFastPath !== undefined) args.push('--risk-fast-path', this.options.riskFastPath ? 'on' : 'off')
+    if (this.options.ringSize !== undefined) args.push('--ring-size', String(this.options.ringSize))
+    if (this.options.changeThreshold !== undefined) args.push('--change-threshold', String(this.options.changeThreshold))
+    if (this.options.heartbeatS !== undefined) args.push('--heartbeat-s', String(this.options.heartbeatS))
     if (this.options.logSessions !== undefined) args.push('--log-sessions', this.options.logSessions ? 'on' : 'off')
 
     this.writeLog(`# ${new Date().toISOString()} starting ${python} ${args.join(' ')}\n`)

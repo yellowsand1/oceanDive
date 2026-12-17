@@ -656,6 +656,9 @@ describe('task tools: oceandive_run_task, oceandive_task_status, oceandive_tasks
     expect((error as Error).message).toMatch(/bundled runtime/)
     await expect(run(mounted, 'oceandive_history', { limit: 0 })).rejects.toBeInstanceOf(ToolArgsError)
     await expect(run(mounted, 'oceandive_history', { limit: 201 })).rejects.toBeInstanceOf(ToolArgsError)
+    for (const args of [{ type: '' }, { type: '   ' }, { session: '' }, { session: 'x'.repeat(129) }]) {
+      await expect(run(mounted, 'oceandive_history', args)).rejects.toBeInstanceOf(ToolArgsError)
+    }
   })
 
   it('validates run_task text and provider/decider overrides', async () => {

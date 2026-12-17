@@ -30,6 +30,10 @@ export interface OceanDiveCheckConfig {
 export const CAPTURE_BACKENDS = ['auto', 'sck', 'mss'] as const
 export type CaptureBackendChoice = (typeof CAPTURE_BACKENDS)[number]
 
+/** Safety-gate risk-check modes exposed from Freefall (`mutating` checks risky actions; `off` skips the decider). */
+export const RISK_CHECK_MODES = ['mutating', 'off'] as const
+export type RiskCheckMode = (typeof RISK_CHECK_MODES)[number]
+
 /** Where the online tools get their Freefall runtime: vendored and started with the plugin, or an external brain. */
 export const RUNTIME_BACKENDS = ['bundled', 'external'] as const
 export type RuntimeBackend = (typeof RUNTIME_BACKENDS)[number]
@@ -78,6 +82,16 @@ export interface OceanDiveRuntimeConfig {
   riskThreshold?: number
   /** Decider timeout for one safety-gate check in milliseconds (100..60000). Bundled runtime only. */
   riskTimeoutMs?: number
+  /** Safety-gate risk-check mode: `mutating` (default) or `off` (skips the risk decider; deny rules still apply). Bundled runtime only. */
+  riskCheck?: RiskCheckMode
+  /** Safety-gate fast path for ordinary named text fields (default true). Bundled runtime only. */
+  riskFastPath?: boolean
+  /** Number of frames kept in Freefall's frame ring (1..64; default 8). Bundled runtime only. */
+  ringSize?: number
+  /** Capture change threshold: mean absolute pixel difference (0..255) that keeps a new frame (default 1.5). Bundled runtime only. */
+  changeThreshold?: number
+  /** Capture heartbeat in seconds: keep a frame at least this often even when unchanged (0.1..60; default 2). Bundled runtime only. */
+  heartbeatS?: number
   /** Write Freefall session telemetry JSONL (timings/events, includes typed text) under runtime.dir/runs. Bundled runtime only. */
   logSessions?: boolean
 }
@@ -131,6 +145,11 @@ export interface ResolvedOceanDiveRuntimeConfig {
   framesPerTurn?: number
   riskThreshold?: number
   riskTimeoutMs?: number
+  riskCheck?: RiskCheckMode
+  riskFastPath?: boolean
+  ringSize?: number
+  changeThreshold?: number
+  heartbeatS?: number
   logSessions?: boolean
 }
 
@@ -212,6 +231,16 @@ export const Config: Schema<OceanDiveConfig> = z.object({
       .description('Risk score at or above which the safety gate asks for confirmation. Bundled runtime only.'),
     riskTimeoutMs: z.number().step(1).min(100).max(60000)
       .description('Decider timeout for one safety-gate check in milliseconds. Bundled runtime only.'),
+    riskCheck: z.union([...RISK_CHECK_MODES])
+      .description('Safety-gate risk-check mode: mutating (default) or off (skips the risk decider; deny rules still apply). Bundled runtime only.'),
+    riskFastPath: z.boolean()
+      .description('Let ordinary named text-field actions skip the risk decider call (default true). Bundled runtime only.'),
+    ringSize: z.number().step(1).min(1).max(64)
+      .description('Number of frames kept in Freefall frame ring (default 8). Bundled runtime only.'),
+    changeThreshold: z.number().min(0).max(255)
+      .description('Mean absolute pixel difference (0..255) that keeps a new frame (default 1.5). Bundled runtime only.'),
+    heartbeatS: z.number().min(0.1).max(60)
+      .description('Keep a frame at least this often even when unchanged, in seconds (default 2). Bundled runtime only.'),
     logSessions: z.boolean()
       .description('Write Freefall session telemetry JSONL under runtime.dir/runs (includes typed text). Bundled runtime only.'),
   }).description('Vendored Freefall runtime (online tools).'),
@@ -345,6 +374,23 @@ export function resolveConfig(config: OceanDiveConfig = {}): ResolvedOceanDiveCo
   const runtimeRiskTimeoutMs = rawRuntime.riskTimeoutMs === undefined
     ? undefined
     : integerInRange(rawRuntime.riskTimeoutMs, 100, 60_000, 'runtime.riskTimeoutMs')
+  const runtimeRiskCheck = rawRuntime.riskCheck
+  if (runtimeRiskCheck !== undefined && !(RISK_CHECK_MODES as readonly string[]).includes(runtimeRiskCheck)) {
+    throw new RangeError(`oceanDive config "runtime.riskCheck" must be one of ${RISK_CHECK_MODES.join(', ')}`)
+  }
+  const runtimeRiskFastPath = rawRuntime.riskFastPath
+  if (runtimeRiskFastPath !== undefined && typeof runtimeRiskFastPath !== 'boolean') {
+    throw new RangeError('oceanDive config "runtime.riskFastPath" must be a boolean')
+  }
+  const runtimeRingSize = rawRuntime.ringSize === undefined
+    ? undefined
+    : integerInRange(rawRuntime.ringSize, 1, 64, 'runtime.ringSize')
+  const runtimeChangeThreshold = rawRuntime.changeThreshold === undefined
+    ? undefined
+    : finiteInRange(rawRuntime.changeThreshold, 0, 255, 'runtime.changeThreshold')
+  const runtimeHeartbeatS = rawRuntime.heartbeatS === undefined
+    ? undefined
+    : finiteInRange(rawRuntime.heartbeatS, 0.1, 60, 'runtime.heartbeatS')
   const runtimeLogSessions = rawRuntime.logSessions
   if (runtimeLogSessions !== undefined && typeof runtimeLogSessions !== 'boolean') {
     throw new RangeError('oceanDive config "runtime.logSessions" must be a boolean')
@@ -391,6 +437,11 @@ export function resolveConfig(config: OceanDiveConfig = {}): ResolvedOceanDiveCo
       ...(runtimeFramesPerTurn === undefined ? {} : { framesPerTurn: runtimeFramesPerTurn }),
       ...(runtimeRiskThreshold === undefined ? {} : { riskThreshold: runtimeRiskThreshold }),
       ...(runtimeRiskTimeoutMs === undefined ? {} : { riskTimeoutMs: runtimeRiskTimeoutMs }),
+      ...(runtimeRiskCheck === undefined ? {} : { riskCheck: runtimeRiskCheck }),
+      ...(runtimeRiskFastPath === undefined ? {} : { riskFastPath: runtimeRiskFastPath }),
+      ...(runtimeRingSize === undefined ? {} : { ringSize: runtimeRingSize }),
+      ...(runtimeChangeThreshold === undefined ? {} : { changeThreshold: runtimeChangeThreshold }),
+      ...(runtimeHeartbeatS === undefined ? {} : { heartbeatS: runtimeHeartbeatS }),
       ...(runtimeLogSessions === undefined ? {} : { logSessions: runtimeLogSessions }),
     },
     check: {

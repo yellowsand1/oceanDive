@@ -85,6 +85,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--frames-per-turn", type=int, help="frames sent to the planner per turn")
     p.add_argument("--risk-threshold", type=float, help="risk score at or above which the safety gate asks")
     p.add_argument("--risk-timeout-ms", type=int, help="safety-gate decider timeout in milliseconds")
+    p.add_argument("--risk-check", choices=("mutating", "off"), help="safety-gate risk-check mode")
+    p.add_argument("--risk-fast-path", choices=("on", "off"), help="let ordinary named text fields skip the risk decider")
+    p.add_argument("--ring-size", type=int, help="number of frames kept in the frame ring")
+    p.add_argument("--change-threshold", type=float, help="mean abs pixel diff that keeps a new frame")
+    p.add_argument("--heartbeat-s", type=float, help="keep a frame at least this often even if unchanged")
     p.add_argument("--log-sessions", choices=("on", "off"), help="write Freefall session telemetry JSONL under runs/")
     return p.parse_args(argv)
 
@@ -209,6 +214,11 @@ def main(argv: list[str] | None = None) -> int:
         "frames_per_turn": args.frames_per_turn,
         "risk_threshold": args.risk_threshold,
         "risk_timeout_s": None if args.risk_timeout_ms is None else args.risk_timeout_ms / 1000.0,
+        "risk_check": args.risk_check,
+        "risk_fast_path": None if args.risk_fast_path is None else args.risk_fast_path == "on",
+        "ring_size": args.ring_size,
+        "change_threshold": args.change_threshold,
+        "heartbeat_s": args.heartbeat_s,
         "log_sessions": None if args.log_sessions is None else args.log_sessions == "on",
         # Keep bundled telemetry inside the plugin's private runtime directory,
         # regardless of a user's Freefall runs_dir config or FREEFALL_RUNS_DIR.

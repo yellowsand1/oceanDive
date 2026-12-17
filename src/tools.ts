@@ -5,7 +5,7 @@ import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import { defineTool, ToolArgsError, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { ToolApprovalContext } from './confirm.ts'
 import type { ResolvedOceanDiveConfig } from './config.ts'
-import type { HistoryResult } from './history.ts'
+import type { HistoryFilter, HistoryResult } from './history.ts'
 import type { OceanDiveTask, DecisionAnswer, DecisionQuestion, OceanDiveMode, QuestionKind } from './protocol.ts'
 import type { InstantParams, InstantResult, CheckParams, CheckResult } from './operations.ts'
 import type { ElementInfo } from './core/commands.ts'
@@ -36,7 +36,7 @@ export interface OceanDiveToolsHost {
   runTask(args: { text: string; mode?: OceanDiveMode | null; provider?: string | null; decider?: string | null }, signal?: AbortSignal, approval?: ToolApprovalContext): Promise<OceanDiveTask>
   taskStatus(id: number, signal?: AbortSignal, waitMs?: number): Promise<OceanDiveTask>
   tasks(signal?: AbortSignal): Promise<OceanDiveTask[]>
-  history(limit?: number): Promise<HistoryResult>
+  history(limit?: number, filter?: HistoryFilter): Promise<HistoryResult>
   point(instruction: string, signal?: AbortSignal, approval?: ToolApprovalContext): Promise<string[]>
   stop(signal?: AbortSignal): Promise<{ stopped: true }>
   setMode(mode: OceanDiveMode, signal?: AbortSignal): Promise<{ mode: string }>
@@ -612,6 +612,14 @@ export function createOceanDiveTools(host: OceanDiveToolsHost): ToolDefinition[]
         type: 'integer',
         description: 'Maximum recent events to return (1-200, default 50).',
       },
+      type: {
+        type: 'string',
+        description: 'Only return events of this type, e.g. "task_start", "timing" or "run_done".',
+      },
+      session: {
+        type: 'string',
+        description: 'Only read one session log, named by its id (the runs/<session>.jsonl file name without ".jsonl").',
+      },
     },
     output: {
       schema: {
@@ -638,10 +646,26 @@ export function createOceanDiveTools(host: OceanDiveToolsHost): ToolDefinition[]
       if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
         throw new ToolArgsError(['limit must be an integer from 1 to 200'])
       }
+      const violations: string[] = []
+      for (const key of ['type', 'session'] as const) {
+        const value = args[key]
+        if (value !== undefined && (value.trim() === '' || value.trim().length > 128)) {
+          violations.push(`${key} must be a non-empty string of at most 128 characters when given`)
+        }
+      }
+      if (violations.length > 0) throw new ToolArgsError(violations)
+      const filter: HistoryFilter = {
+        ...(args.type === undefined ? {} : { type: args.type.trim() }),
+        ...(args.session === undefined ? {} : { session: args.session.trim() }),
+      }
       void exec
-      return host.history(limit)
+      return host.history(limit, filter)
     },
-    presentCall: (args) => ({ card: 'generic', title: `Read oceanDive history (${args.limit ?? 50})`, kind: 'read' }),
+    presentCall: (args) => ({
+      card: 'generic',
+      title: `Read oceanDive history (${args.limit ?? 50}${args.type === undefined ? '' : `, type ${args.type}`}${args.session === undefined ? '' : `, session ${args.session}`})`,
+      kind: 'read',
+    }),
   })
 
   const point = defineTool({

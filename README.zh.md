@@ -13,7 +13,7 @@
 - **`oceandive_check`**：离线预览安全闸门对命令行给出的判定；
 - **`oceandive_instant`**：匹配短语（“scroll down”“zoom in”“type hello”等）并规划出对应的命令行。
 
-逆向分析与移植细节见 [docs/reverse-engineering.md](docs/reverse-engineering.md)。与 Freefall 应用相比仍缺哪些能力、优先级与补法见 [docs/gaps.md](docs/gaps.md)（Live 实时语音/视频、background 模式、无障碍元素 `#N`、指针通道、`open`/`copy`、覆盖层、`ctx.llm` 模型接入等）。
+逆向分析与移植细节见 [docs/reverse-engineering.md](docs/reverse-engineering.md)。与 Freefall 应用相比仍缺哪些能力、优先级与补法见 [docs/gaps.md](docs/gaps.md)（Live 实时语音/视频、background 模式、无障碍元素 `#N`、指针通道、`open`/`copy`、覆盖层、原生决策后端、桌面 UI 等）。
 
 ## 提供的内容
 
@@ -29,7 +29,7 @@
 | `oceandive_run_task` | 是 | 让 Freefall 的规划器执行自然语言任务（可选 `mode`、`provider`、`decider` 覆盖），立即返回任务。 |
 | `oceandive_task_status` | 是 | 按数字 id 查询任务：标题、状态、备注、来源；可选 `wait_ms` 轮询直到完成或停止（最长 30 秒）。 |
 | `oceandive_tasks` | 是 | 列出 brain 中的任务。 |
-| `oceandive_history` | 内置运行时 | 开启 `runtime.logSessions` 时读取 `runtime.dir/runs/*.jsonl` 中最近的 Freefall 会话遥测事件。 |
+| `oceandive_history` | 内置运行时 | 开启 `runtime.logSessions` 时读取 `runtime.dir/runs/*.jsonl` 中最近的 Freefall 会话遥测事件（可选 `limit`、事件 `type`、`session` 过滤）。 |
 | `oceandive_point` | 是 | 把一步简短的鼠标指令（如 `Click the "Apply" button`）交给 Freefall 可选的指针通道（Dexter）。 |
 | `oceandive_stop` | 是 | 取消当前任务与待执行命令。 |
 | `oceandive_set_mode` | 是 | 在空闲时切换模式：`dry-run`、`drive`（内置运行时需 `runtime.allowDrive: true`，或外部应用授权）、`guide`；`background` 需要 Freefall 应用客户端。 |
@@ -140,6 +140,11 @@ bundle patch 只有一行且不带配置，所有默认值来自 schema：
 | `runtime.framesPerTurn` | 未设置（`1`） | 每轮发给规划器的帧数（1–8）。仅内置运行时生效。 |
 | `runtime.riskThreshold` | 未设置（`0.6`） | 安全闸门开始询问的风险分（0–1）。仅内置运行时生效。 |
 | `runtime.riskTimeoutMs` | 未设置（`2500`） | 安全闸门决策器超时毫秒数（100–60000）。仅内置运行时生效。 |
+| `runtime.riskCheck` | `mutating` | 安全闸门风险检查模式：`mutating`（默认）或 `off`（跳过风险决策器，deny 规则仍生效）。仅内置运行时生效。 |
+| `runtime.riskFastPath` | `true` | 普通具名文本输入框动作跳过风险决策器调用。仅内置运行时生效。 |
+| `runtime.ringSize` | `8` | Freefall 帧环保留的帧数（1–64）。仅内置运行时生效。 |
+| `runtime.changeThreshold` | `1.5` | 采集变化阈值：保留新帧所需的平均像素差（0–255）。仅内置运行时生效。 |
+| `runtime.heartbeatS` | `2` | 即使画面未变也至少每隔这么多秒保留一帧（0.1–60）。仅内置运行时生效。 |
 | `runtime.logSessions` | `false` | 在 `runtime.dir/runs` 下写 Freefall 会话遥测 JSONL（计时/事件；可能包含输入文本），可由 `oceandive_history` 读取。仅内置运行时生效。 |
 | `check.confirmations` | `true` | 离线检查：风险动作是否需要确认。 |
 | `check.threshold` | `0.6` | 离线检查：风险分（0–1）达到该值即询问。 |
@@ -207,7 +212,7 @@ circle X Y R | arrow X1 Y1 X2 Y2 | highlight X Y W H | box ... | label ... | car
 - **`oceandive_decide`**（`questions: [{ name, kind, instructions, options?, levels? }]`，可选 `decider`）：`choice` 需要非空 `options`；`score` 的 `levels` 为 2–10；`predicate` 返回概率。只向 brain 发送各类问题文档化的字段。返回归一化的答案（`probability`、`choice`、`probabilities`、`score`、`latency_ms`、`backend`、`confidence`）。内置运行时下，`decider` 可为本次调用覆盖决策后端（例如 `local`，或配置了 `runtime.dshLlmProvider` 时的 `structured:dsh:<model>`）。
 - **`oceandive_run_task`**（`text`，可选 `mode`、`provider`、`decider`）调用 brain 的 `run_task`；brain 能匹配例程或即时命令时直接执行，否则用模型规划。`drive` 需要 `runtime.allowDrive: true`（内置运行时）或应用内授权（外部 brain）。`provider`/`decider` 是 `vendor:model` 字符串，例如 `openrouter:anthropic/claude-haiku-5.5`、`fake:demo`、`local`，或 `dsh:<model>`（内置运行时且配置了 `runtime.dshLlmProvider`）。非即时任务需要配置规划器提供方（例如 `OPENROUTER_API_KEY`、`runtime.provider`，或 dsh `ctx.llm` 桥）。
 - **`oceandive_task_status`**（`task_id`，可选 `wait_ms`）/ **`oceandive_tasks`**：返回归一化任务（`task_id`、`title`、`state`、`notes`、`origin`）；`wait_ms`（0–30000）轮询直到任务进入终态（`done` 或 `stopped`）或等待结束。
-- **`oceandive_history`**（可选 `limit` 1–200，默认 50）：在 `runtime.logSessions: true` 后读取内置运行时 `runs/*.jsonl` 的最近 Freefall 会话遥测；跳过畸形/截断行，只读取该运行目录；外部 brain 返回清晰错误。
+- **`oceandive_history`**（可选 `limit` 1–200 默认 50、`type` 事件类型过滤、`session` 会话 id 过滤）：在 `runtime.logSessions: true` 后读取内置运行时 `runs/*.jsonl` 的最近 Freefall 会话遥测；跳过畸形/截断行，只读取该运行目录（`session` 指定一个 `runs/<session>.jsonl` 文件）；外部 brain 返回清晰错误。
 - **`oceandive_point`**（`instruction`）：经 `act` 发送一条 `point "..."` 行，`\` 与 `"` 的转义与 `freefall mcp` 的 `freefall_point` 完全一致。需要配置指针通道（例如 `FREEFALL_POINTER`），并且客户端只捕获一个目标应用。
 - **`oceandive_stop`** 调用 brain 的 `stop`；**`oceandive_set_mode`**（`mode`）在空闲时调用 `set_mode`。内置运行时提供 `dry-run`、`drive`（仅当 `runtime.allowDrive: true`）与 `guide`；`background` 需要 Freefall 应用客户端。常见 brain 错误会附带提示（未知任务、drive 授权、模式不可用）。
 
@@ -223,11 +228,11 @@ circle X Y R | arrow X1 Y1 X2 Y2 | highlight X Y W H | box ... | label ... | car
 ## 兼容性与测试情况
 
 - **声明兼容**：`engines.dsh: >=0.2.2-rc.1 <0.4.0-0`；对 `@deepseek-ai/dsh-{tools,skill,llm,attachment,util-values}` 的 peer 范围覆盖 `>=0.2.2-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0`；`@deepseek-ai/cordis ^4.1.0`、`@deepseek-ai/schemastery ^3.19.0`。`dsh.compatibility` 列出 `0.2.2-rc.1` 与 `0.3.0-rc.2`。
-- **本环境实际验证（dsh 0.2.2-rc.1，Node 24.14）**：分别从本地检出和 `pnpm pack` 生成的 tarball 用 `dsh plugin add` 把 bundle 装进临时 profile，`--dump-config` 中可见该层；启动 web profile 并挂载探针插件，确认 `ctx.oceandive`、12 个工具与 `oceandive` 运行时 Skill 均已注册；探针通过 dsh 真实工具执行器（参数校验、规范输出校验、内容渲染）分别对假控制服务器和插件内置运行时（静态帧 + 录制型输入后端、`runtime.allowDrive: true`、关闭确认）执行工具，覆盖录制到的指针/键盘事件、任务、真实 dsh `ctx.llm` 服务 + 假适配器（规划器提示与屏幕图像经回环桥）、per-call `structured:dsh` decider 覆盖，以及 `oceandive_history` 读取运行时遥测 JSONL。默认托管 venv 的 bootstrap 也在本机用真实 Python 3.11 跑通过一次（pip 安装到 `runtime.dir/venv`）。
+- **本环境实际验证（dsh 0.2.2-rc.1，Node 24.14）**：分别从本地检出和 `pnpm pack` 生成的 tarball 用 `dsh plugin add` 把 bundle 装进临时 profile，`--dump-config` 中可见该层；启动 web profile 并挂载探针插件，确认 `ctx.oceandive`、12 个工具与 `oceandive` 运行时 Skill 均已注册；探针通过 dsh 真实工具执行器（参数校验、规范输出校验、内容渲染）分别对假控制服务器和插件内置运行时（静态帧 + 录制型输入后端、`runtime.allowDrive: true`、关闭确认）执行工具，覆盖录制到的指针/键盘事件、任务、真实 dsh `ctx.llm` 服务 + 假适配器（规划器提示与屏幕图像经回环桥）、per-call `structured:dsh` decider 覆盖，以及 `oceandive_history` 读取运行时遥测 JSONL。默认托管 venv 的 bootstrap 也在本机用真实 Python 3.11 跑通过一次（pip 安装到 `runtime.dir/venv`）。需要密钥的可选真实模型冒烟也已在本机用启动环境中的 DeepSeek key 跑通过一次（不打印密钥）：Freefall 直连 `structured:deepseek:deepseek-flash` + 规划器，以及完整真实 dsh web profile → 插件回环桥 → dsh `ctx.llm` 路由 `deepseek-official/deepseek-flash`；CI 因需要密钥不运行它们。
 - **dsh 0.3.0-rc.2**：本插件用到的 API（`defineTool`、`ToolDefinition.output`、`SkillRegistration`、`AttachmentStore.saveImage`、Cordis `Service`/`Context`）已对照 0.3.0-rc.2 源码检查，但未实际启动该版本。
-- **内置运行时**：Freefall 0.2.0 的 Python 源码附带在 `vendor/freefall/` 下，由 `python/oceandive_runtime.py` 启动。自动化测试使用静态帧截屏器与录制型输入后端，覆盖 observe、act（dry-run 与 drive 的规划、闸门与事件录制）、协议错误、陈旧端点、启动错误退出码、decide、即时 run_task、任务、模式、确认与 drive 授权、Esc 两次急停与用户输入打断（合成监控事件）、经 dsh approval 批准/拒绝的确认桥、无输入监控时拒绝真实 drive、采集参数透传，以及通过假 OpenAI 兼容桥的 `dsh:<model>` 规划器路由；supervisor 单元测试覆盖托管 venv 的 bootstrap 与失败、依赖戳失效重装、启动超时、并发启动、win32 回环 token 端点、确认桥 fail-closed 路径、dsh LLM 桥（`tests/llm-proxy.test.ts`）与审批路由。`pnpm test` 目前为 7 个文件 / 89 项测试，`scripts/runtime-smoke.mjs` 为 53 项检查。CI 在 Ubuntu、macOS 与 Windows 上运行运行时冒烟测试。macOS 上验证过内置运行时通过真实 ScreenCaptureKit 截屏；真实操作系统输入注入（Quartz/Win32）未由自动化测试触发（只录制事件）。
+- **内置运行时**：Freefall 0.2.0 的 Python 源码附带在 `vendor/freefall/` 下，由 `python/oceandive_runtime.py` 启动。自动化测试使用静态帧截屏器与录制型输入后端，覆盖 observe、act（dry-run 与 drive 的规划、闸门与事件录制）、协议错误、陈旧端点、启动错误退出码、decide、即时 run_task、任务、模式、确认与 drive 授权、Esc 两次急停与用户输入打断（合成监控事件）、经 dsh approval 批准/拒绝的确认桥、无输入监控时拒绝真实 drive、采集参数透传，以及通过假 OpenAI 兼容桥的 `dsh:<model>` 规划器路由；supervisor 单元测试覆盖托管 venv 的 bootstrap 与失败、依赖戳失效重装、启动超时、并发启动、win32 回环 token 端点、确认桥 fail-closed 路径、dsh LLM 桥（`tests/llm-proxy.test.ts`）与审批路由。`pnpm test` 目前为 7 个文件 / 90 项测试，`scripts/runtime-smoke.mjs` 为 54 项检查。CI 在 Ubuntu、macOS 与 Windows 上运行运行时冒烟测试。macOS 上验证过内置运行时通过真实 ScreenCaptureKit 截屏；真实操作系统输入注入（Quartz/Win32）未由自动化测试触发（只录制事件）。
 - **外部 brain**：通信协议取自 Freefall 0.2.0 的 `mcp/__init__.py`（`Bridge`）与 `server/session.py`（`Session.call`）；测试用说同一协议的假 unix socket 服务器与带 token 的回环服务器覆盖了 `{offline: true}`、`{error: ...}`、畸形响应、超时与中止。没有可用的真实 Freefall 应用。
-- **Windows**：endpoint 文件 + token 路径与 TCP 传输已实现，并用假回环服务器做单元测试（在 macOS 上以 `platform: 'win32'` 运行）；随包附带的 Python 运行时冒烟测试在 CI 的真实 Windows runner 上运行；dsh 插件本身尚未在 Windows 主机上启动验证。
+- **Windows**：endpoint 文件 + token 路径与 TCP 传输已实现，并用假回环服务器做单元测试（在 macOS 上以 `platform: 'win32'` 运行）；随包附带的 Python 运行时冒烟测试与真实 dsh profile 内置运行时集成（含 `ctx.llm` 桥、structured decider、history）都在 CI 的真实 Windows runner 上通过；真实 Windows 主机上的 MSS 截屏与 Win32 输入注入仍未人工验收。
 
 ## 开发
 
@@ -293,6 +298,17 @@ OCEANDIVE_PYTHON=python3 DSH_HOME=/tmp/dsh-it node scripts/dsh-integration.mjs i
 | `scripts/oracle.py` | 差分 oracle 生成器（运行原始 Python 模块）。 |
 | `scripts/runtime-smoke.mjs` | 内置运行时冒烟测试（静态帧 + 录制输入）。 |
 | `scripts/dsh-integration.mjs`、`tests/dsh/probe.mjs` | 真实 dsh 集成检查：用假 brain socket 启动 web profile 并执行全部工具。 |
+| `scripts/real-llm-smoke.mjs` | 可选的真实 provider API 冒烟（structured decider + dry-run 规划器）。 |
+| `scripts/dsh-real-llm-smoke.mjs`、`tests/dsh/probe-real-llm.mjs` | 隔离 `DSH_HOME` 中的真实 dsh `ctx.llm` provider 可选冒烟。 |
+
+需要密钥的可选真实模型检查（没有凭据时跳过，CI 不运行；key 只从启动环境读取且不打印）：
+
+```sh
+# Freefall 直连 provider：structured decider + dry-run 规划器（静态帧）
+OCEANDIVE_PYTHON=python3 DEEPSEEK_API_KEY=... node scripts/real-llm-smoke.mjs
+# 隔离 dsh profile → 插件回环桥 → dsh ctx.llm → DeepSeek
+OCEANDIVE_PYTHON=python3 DEEPSEEK_API_KEY=... node scripts/dsh-real-llm-smoke.mjs
+```
 
 ## CI 与发布
 

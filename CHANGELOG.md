@@ -2,14 +2,24 @@
 
 ## Unreleased
 
+- **Second gap-fill batch**: `oceandive_history` gained optional `type` and `session` filters. More Freefall
+  tuning is exposed: `runtime.{riskCheck, riskFastPath, ringSize, changeThreshold, heartbeatS}` (with unit, runtime
+  startup-arg and smoke coverage, including exit code 78 for invalid values). Brain errors now add actionable hints
+  for provider authentication (401/403), rate limits/quotas (429), missing routes (404), provider timeouts and task
+  time limits. Added opt-in real-model smokes: `scripts/real-llm-smoke.mjs` (Freefall direct provider structured
+  decider + dry-run planner) and `scripts/dsh-real-llm-smoke.mjs` + `tests/dsh/probe-real-llm.mjs` (isolated
+  `DSH_HOME`, real dsh web profile -> plugin loopback bridge -> dsh `ctx.llm` -> real model). Both were run locally
+  with a DeepSeek key from the launch environment (not printed; CI still skips without keys). Tests: 7 files / 90
+  tests; runtime smoke 54 checks.
+
 - **Review fixes**: background approval retention is now source-aware (the bundled shim labels confirmations as
   `act` or background `task` + task id, so foreground and background confirmations cannot borrow each other's agent
   context) and is cleared on any terminal task state (`done` or `stopped`); `oceandive_task_status` `wait_ms` also
   stops polling on `stopped`. Bundled telemetry always writes to `runtime.dir/runs` even when `FREEFALL_RUNS_DIR`
   or Freefall config points elsewhere, so `oceandive_history` finds it. Config validation rejects
   `runtime.decider: structured:dsh:<model>` without `runtime.dshLlmProvider`. Updated the model-facing Skill, READMEs
-  and gap notes (history tool row, background approval wording, bundled app-only errors). Tests: 7 files / 89 tests,
-  runtime smoke 53 checks.
+  and gap notes (history tool row, background approval wording, bundled app-only errors). Tests: 7 files / 90 tests,
+  runtime smoke 54 checks.
 - **Expanded runtime tuning and telemetry**: new `runtime.{captureBackend, maxTurns, maxSeconds, maxTokens,
   framesPerTurn, riskThreshold, riskTimeoutMs, logSessions}` options pass through to the bundled runtime;
   `logSessions: true` writes Freefall session telemetry JSONL under `runtime.dir/runs`.
@@ -33,7 +43,7 @@
   remain unavailable without the Freefall app client and are documented in `docs/gaps.md`.
 - New tests: `tests/llm-proxy.test.ts` (now 5), `tests/unit.test.ts` history reader tests, `tests/plugin.test.ts`
   history/decider/wait_ms validation, `tests/runtime.test.ts` background approval/wait behavior and startup flags;
-  runtime smoke now runs 53 checks. `pnpm test` now runs 7 files / 89 tests.
+  runtime smoke now runs 54 checks. `pnpm test` now runs 7 files / 90 tests.
 
 - **Real OS input monitor and kill switch in the bundled runtime**: Freefall's `UserInputMonitor` and shared
   `KillSwitch` are wired to the local runtime. Esc twice stops the current run before its next input, real user
@@ -56,11 +66,11 @@
   Freefall's JSON `structured:dsh:<model>` decider can use the same bridge when explicitly configured (for example
   `runtime.decider: structured:dsh:<model>`); native decision backends and the default/offline `local` fallback are
   unchanged. Direct Freefall providers such as `deepseek:deepseek-flash` remain available unchanged.
-- New tests: `tests/confirm.test.ts` (4), `tests/llm-proxy.test.ts` (4), `OceanDiveService` approval routing and LLM
+- New tests: `tests/confirm.test.ts` (4), `tests/llm-proxy.test.ts` (now 5), `OceanDiveService` approval routing and LLM
   bridge startup in `tests/runtime.test.ts` (now 16), config validation in `tests/unit.test.ts`, and runtime smoke
   checks for kill switch, user-input interruption, confirmation bridge, monitor refusal, capture tuning and the
   `dsh:<model>` planner route and `structured:dsh:<model>` decider through a fake OpenAI-compatible bridge (included
-  in the 53 checks total below). `pnpm test` runs 7 files / 89 tests. Added `docs/gaps.md` with the honest gap audit
+  in the 54 checks total below). `pnpm test` runs 7 files / 90 tests. Added `docs/gaps.md` with the honest gap audit
   and roadmap, and updated READMEs, Skill and reverse-engineering notes.
 - Expanded bundled-runtime coverage: unit tests for venv/bootstrap failures, requirements stamp invalidation,
   startup timeout, concurrent `ensureStarted`, the win32 loopback-token endpoint and runtime startup errors surfaced

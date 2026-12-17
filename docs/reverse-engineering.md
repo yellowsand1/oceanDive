@@ -206,7 +206,7 @@ dsh (Cordis)
 | `oceandive_point` | `freefall_point` / `act` + `point "..."` | 相同的 `\`、`"` 转义规则 |
 | `oceandive_stop` | `freefall_stop` / `stop` | 相同 |
 | `oceandive_set_mode` | `freefall_set_mode` / `set_mode` | 相同；常见错误追加提示 |
-| `oceandive_history` | —（新增，本地遥测） | 读取内置运行时 `runs/*.jsonl` 最近事件；需要 `runtime.logSessions: true`；外部 brain 返回清晰错误 |
+| `oceandive_history` | —（新增，本地遥测） | 读取内置运行时 `runs/*.jsonl` 最近事件，可选 `type`/`session` 过滤；需要 `runtime.logSessions: true`；外部 brain 返回清晰错误 |
 | `oceandive_instant` | —（新增，离线） | 移植 `instant.match`/`instant.plan`；帧尺寸取参数或 brain 最新 `observe`；只规划不执行 |
 | `oceandive_check` | —（新增，离线） | 移植 `SafetyGate` + `LocalDecider`；逐行评估，跨行维护 hold/release 状态；返回逐行 verdict 与计数 |
 
@@ -231,7 +231,8 @@ schema 之外再做一次范围校验，供直接构造服务/测试使用。`ch
 `runtime.dshLlmProvider: '<已注册的 dsh ctx.llm 路由>'`；仅配置 `dshLlmProvider` 也可启动 §5.5 的 `ctx.llm` 桥，供
 `runtime.decider: 'structured:dsh:<model>'`、单次 `oceandive_decide` 的 `decider` 或单次 `run_task` 的 `dsh:`
 provider 覆盖使用。`captureBackend`、`maxTurns`、`maxSeconds`、`maxTokens`、`framesPerTurn`、`riskThreshold`、
-`riskTimeoutMs`、`logSessions` 透传为 shim 参数并作为 Freefall `load_config` 覆盖项；外部 brain 模式不读取这些
+`riskTimeoutMs`、`riskCheck`、`riskFastPath`、`ringSize`、`changeThreshold`、`heartbeatS`、`logSessions` 透传为 shim
+参数并作为 Freefall `load_config` 覆盖项；外部 brain 模式不读取这些
 采集/规划参数（`logSessions` 仅内置运行时写 `runtime.dir/runs`）。
 
 ### 5.5 内置运行时（vendored Freefall Python brain）
@@ -242,7 +243,8 @@ provider 覆盖使用。`captureBackend`、`maxTurns`、`maxSeconds`、`maxToken
 - `python/oceandive_runtime.py` 是一个 shim：把仓库内 `vendor/freefall/src` 放进 `sys.path`，读取 Freefall 配置
   （`~/.config/freefall/config.toml`、`./freefall.toml`、`FREEFALL_*` 环境变量、可选的 `--provider`/`--decider`/
   `--display`/`--exclude-bundle-id`/`--fps`/`--max-edge`/`--jpeg-quality`/`--capture-backend`/`--max-turns`/
-  `--max-seconds`/`--max-tokens`/`--frames-per-turn`/`--risk-threshold`/`--risk-timeout-ms`/`--log-sessions`），用
+  `--max-seconds`/`--max-tokens`/`--frames-per-turn`/`--risk-threshold`/`--risk-timeout-ms`/`--risk-check`/
+  `--risk-fast-path`/`--ring-size`/`--change-threshold`/`--heartbeat-s`/`--log-sessions`），用
   Freefall 的本地 `Session(cfg)`，监听与 `Hub.control` 相同的 NDJSON 协议（POSIX 私有 unix socket；Windows 回环 TCP
   + `control.json` 随机 token）。会话模式为 `dry-run`/`guide`/`drive`，`drive` 需要 shim 的 `--allow-drive`
   （对应 `runtime.allowDrive`），`confirmations` 对应 `runtime.confirmations`。`--capture-backend` 在非假帧模式下
@@ -346,7 +348,7 @@ provider 覆盖使用。`captureBackend`、`maxTurns`、`maxSeconds`、`maxToken
 - `tests/unit.test.ts`（13 项）：配置范围/组合校验（含 `dsh:` 需要模型名与 provider、per-call 选项旁路）、
   `readRunHistory`（缺失目录返回 `enabled:false`、畸形/截断行跳过、limit 钳制 1..200、最多读取 20 个最新文件）。
 - `scripts/runtime-smoke.mjs`：用真实 vendored 运行时（`python/oceandive_runtime.py` + `requirements-runtime.txt` 依赖）
-  在静态帧 + 录制输入后端上跑 53 项检查：`observe` 元数据/JPEG、陈旧端点覆盖、`set_mode`、drive 下 `act` 的规划/闸门/
+  在静态帧 + 录制输入后端上跑 54 项检查：`observe` 元数据/JPEG、陈旧端点覆盖、`set_mode`、drive 下 `act` 的规划/闸门/
   录制事件、多行与 Unicode 输入、`decide`（local）、`run_task` 即时命令与 `tasks`/`task_status`/`stop`、模式校验、
   confirmations 开启时的拒绝（`(not confirmed)`）与无确认桥时的 fail-closed、未授权 `drive` 的拒绝、合成 Esc 两次急停与
   下一次调用复位、合成用户输入打断、确认桥批准/拒绝（真实 Python 客户端 ↔ 假确认服务器）、无输入监控时拒绝真实
@@ -390,6 +392,11 @@ provider 覆盖使用。`captureBackend`、`maxTurns`、`maxSeconds`、`maxToken
    流程（macOS）与 bundled 集成（含 `ctx.llm` 假适配器、structured decider、history；Windows 用 `dsh.cmd`））。
    Release 工作流在发布前运行运行时冒烟并核对 tarball 含 `python/`、`vendor/freefall/`、`lib/runtime.js`、
    `lib/confirm.js`、`lib/llm-proxy.js`、`lib/history.js` 与 `docs/gaps.md` 且不含 `__pycache__`/`.pyc`。
+8. 可选的真实模型冒烟（不在 CI 中运行，无密钥时跳过）：`scripts/real-llm-smoke.mjs` 用启动环境的
+   `DEEPSEEK_API_KEY` 验证 Freefall 直连 `structured:deepseek:deepseek-flash` 与 dry-run 规划器；
+   `scripts/dsh-real-llm-smoke.mjs` 创建临时隔离 `DSH_HOME`，把插件装进 web profile，通过真实 dsh `ctx.llm`
+   路由 `deepseek-official/deepseek-flash` 完成 per-call structured decider 与规划器任务，并验证 `oceandive_history`
+   的 `type` 过滤。两者均已在本机手动跑通（不打印密钥、不读写 `~/.dsh`）。
 
 限制：外部 brain 侧没有可用的真实 Freefall 应用，协议实现按 Freefall 0.2.0 的 `Bridge`/`Session.call` 1:1 复刻，
 并由假服务器测试覆盖。内置运行时在 macOS 上验证过真实 ScreenCaptureKit 截屏；自动化只使用静态帧与录制型输入后端，
@@ -466,7 +473,7 @@ explicit app-client errors rather than faking success, and `docs/gaps.md` record
 verifies the vendored source matches the pinned upstream commit and runs the bundled runtime inside dsh both with a
 preinstalled interpreter and with the plugin-managed bootstrap; a separate macOS/Windows integration job boots real dsh
 profiles with a fake `LlmAdapter` and exercises the planner bridge, structured decider and history. The test suite now
-runs 7 files / 89 tests and the runtime smoke 53 checks. The release workflow runs the smoke test and verifies runtime
+runs 7 files / 90 tests and the runtime smoke 54 checks. The release workflow runs the smoke test and verifies runtime
 files in the tarball before publishing. Real ScreenCaptureKit capture was verified on macOS, while real OS input
 injection was not exercised and no real DeepSeek API call was made (no key). Windows dsh integration is configured in CI;
 real Windows MSS capture/input injection and a live external Freefall brain/app were not exercised, and dsh 0.3.0-rc.2

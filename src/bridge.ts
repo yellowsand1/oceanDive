@@ -71,6 +71,26 @@ function abortReason(signal: AbortSignal): unknown {
   return error
 }
 
+/** Actionable hints for model/provider and task errors reported by Freefall. */
+function providerHint(remote: string): string | undefined {
+  if (/HTTP 401|HTTP 403|unauthorized|invalid api key|authentication/i.test(remote)) {
+    return 'the model provider rejected the credentials; check the API key or dsh provider configuration (for example DEEPSEEK_API_KEY, or dshLlmProvider for dsh:<model>)'
+  }
+  if (/HTTP 429|rate.?limit|quota|too many requests/i.test(remote)) {
+    return 'the model provider rate-limited or quota-limited this request; wait and retry, or choose another provider/model with runtime.provider or runtime.decider'
+  }
+  if (/HTTP 404/.test(remote)) {
+    return 'the model provider or route was not found; check the model name and runtime.provider/runtime.decider (or dshLlmProvider for dsh:<model>)'
+  }
+  if (/exceeded its time limit/i.test(remote)) {
+    return 'the task hit Freefall\'s time limit; raise runtime.maxSeconds or give the planner a smaller task'
+  }
+  if (/\btimed out\b|\btimeout\b/i.test(remote)) {
+    return 'the model provider timed out; check network/provider availability and retry, or raise the provider timeout'
+  }
+  return undefined
+}
+
 function remoteError(remote: string): OceanDiveRemoteError {
   switch (remote) {
     case 'unknown task':
@@ -79,14 +99,16 @@ function remoteError(remote: string): OceanDiveRemoteError {
       return new OceanDiveRemoteError(remote, `${remote}: grant Drive with runtime.allowDrive: true in the oceanDive config (bundled runtime) or choose Drive in the Freefall app (external brain); otherwise use dry-run or guide`)
     case 'mode unavailable on this client':
       return new OceanDiveRemoteError(remote, `${remote}: the connected Freefall client does not offer that mode (the bundled runtime offers dry-run, drive and guide; background needs the Freefall app client or an external brain)`)
-    default:
+    default: {
       if (remote.startsWith('No key for ')) {
         return new OceanDiveRemoteError(
           remote,
           `${remote}: configure a planner/decider model for Freefall (for example runtime.provider: "deepseek:deepseek-flash" with DEEPSEEK_API_KEY, or runtime.provider: "dsh:<model>" with runtime.dshLlmProvider) or use a local/fake backend`,
         )
       }
-      return new OceanDiveRemoteError(remote)
+      const hint = providerHint(remote)
+      return hint === undefined ? new OceanDiveRemoteError(remote) : new OceanDiveRemoteError(remote, `${remote}: ${hint}`)
+    }
   }
 }
 

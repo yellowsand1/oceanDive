@@ -10,7 +10,7 @@ import {
   ConfirmationBridge, bundledConfirmEndpointPath, type ConfirmationRequest, type ToolApprovalContext,
 } from './confirm.ts'
 import { OceanDiveProtocolError, OceanDiveRemoteError, OceanDiveRuntimeError } from './errors.ts'
-import { readRunHistory, type HistoryResult } from './history.ts'
+import { readRunHistory, type HistoryFilter, type HistoryResult } from './history.ts'
 import { join } from 'node:path'
 import { jpegSize } from './jpeg.ts'
 import { LlmProxy } from './llm-proxy.ts'
@@ -117,6 +117,11 @@ export class OceanDiveService extends Service implements OceanDiveToolsHost {
         ...(runtimeConfig.framesPerTurn === undefined ? {} : { framesPerTurn: runtimeConfig.framesPerTurn }),
         ...(runtimeConfig.riskThreshold === undefined ? {} : { riskThreshold: runtimeConfig.riskThreshold }),
         ...(runtimeConfig.riskTimeoutMs === undefined ? {} : { riskTimeoutMs: runtimeConfig.riskTimeoutMs }),
+        ...(runtimeConfig.riskCheck === undefined ? {} : { riskCheck: runtimeConfig.riskCheck }),
+        ...(runtimeConfig.riskFastPath === undefined ? {} : { riskFastPath: runtimeConfig.riskFastPath }),
+        ...(runtimeConfig.ringSize === undefined ? {} : { ringSize: runtimeConfig.ringSize }),
+        ...(runtimeConfig.changeThreshold === undefined ? {} : { changeThreshold: runtimeConfig.changeThreshold }),
+        ...(runtimeConfig.heartbeatS === undefined ? {} : { heartbeatS: runtimeConfig.heartbeatS }),
         ...(runtimeConfig.logSessions === undefined ? {} : { logSessions: runtimeConfig.logSessions }),
         env: { OCEANDIVE_RUNTIME_CONFIRM_ENDPOINT: confirmEndpoint },
       })
@@ -377,14 +382,14 @@ export class OceanDiveService extends Service implements OceanDiveToolsHost {
   }
 
   /** Read recent Freefall session telemetry from the bundled runtime's local runs/ log. */
-  async history(limit = 50): Promise<HistoryResult> {
+  async history(limit = 50, filter: HistoryFilter = {}): Promise<HistoryResult> {
     if (this.runtime === undefined) {
       throw new OceanDiveRemoteError(
         'history requires the bundled runtime',
         'session history is read from the bundled runtime directory; external brains keep their own Freefall runs/ logs',
       )
     }
-    return readRunHistory(join(this.runtime.dir, 'runs'), limit)
+    return readRunHistory(join(this.runtime.dir, 'runs'), limit, filter)
   }
 
   /** Hand one short mouse step to Freefall's pointer lane as a \`point "..."\` command line. */
