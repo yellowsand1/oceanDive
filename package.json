@@ -91,8 +91,8 @@
     "@deepseek-ai/dsh-tools": "0.2.2-rc.1",
     "@deepseek-ai/dsh-util-values": "0.2.2-rc.1",
     "@deepseek-ai/schemastery": "3.19.0",
-    "@types/node": "^22.20.1",
-    "typescript": "^6.0.3",
-    "vitest": "^4.1.11"
+    "@types/node": "^26.6.12",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
   }
 }
